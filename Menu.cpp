@@ -108,6 +108,39 @@ void Menu::refresh() {
             visible && item.visible
         };
     }
+    updateVisualGeometry();
+}
+
+void Menu::updateVisualGeometry() {
+    for (std::size_t index = 0; index < m_items.size(); ++index) {
+        Item& item = m_items[index];
+        const float itemY =
+            y + static_cast<float>(index) * (rowHeight + lineSpacing);
+
+        item.background.x = x;
+        item.background.y = itemY;
+        item.background.width = width;
+        item.background.height = rowHeight;
+        item.background.color = backgroundColor;
+        item.background.enabled = enabled && item.enabled && item.visible;
+        item.background.visible = visible && item.visible;
+        item.background.textureLayer = -1;
+        item.spacingBelow.x = x;
+        item.spacingBelow.y = itemY + rowHeight;
+        item.spacingBelow.width = width;
+        item.spacingBelow.height = lineSpacing;
+        item.spacingBelow.color = backgroundColor;
+        item.spacingBelow.enabled = false;
+        item.spacingBelow.visible =
+            visible && item.visible && lineSpacing > 0.0f;
+        item.spacingBelow.textureLayer = -1;
+        item.label.text = item.text;
+        item.label.x = x + textPadding;
+        item.label.baselineY = itemY + rowHeight * 0.67f;
+        item.label.scale = textScale;
+        item.label.color = textColor;
+        item.label.visible = visible && item.visible;
+    }
 }
 
 bool Menu::animateTo(float targetX, float targetY, float durationSeconds,
@@ -150,7 +183,7 @@ bool Menu::advanceAnimation(float deltaSeconds) {
         m_positionAnimation->advance(deltaSeconds, position);
     x = position.x;
     y = position.y;
-    refresh();
+    updateVisualGeometry();
 
     if (!stillActive)
         m_positionAnimation.reset();

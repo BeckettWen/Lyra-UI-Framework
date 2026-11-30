@@ -8,6 +8,7 @@
 #include <string>
 #include <array>
 #include <chrono>
+#include <limits>
 #include <cstdint>
 #include <utility>
 
@@ -238,6 +239,22 @@ private:
         float x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
     };
     std::vector<TextDraw> m_textDraws;
+    struct TextBatchSnapshot {
+        const TextLabel* label = nullptr;
+        std::string text;
+        float scale = 0.0f;
+        float x = 0.0f;
+        float baselineY = 0.0f;
+        std::array<float, 4> color{};
+        bool visible = false;
+        bool backdropBlurEnabled = false;
+        float backdropBlurRadius = 0.0f;
+        uint32_t vertexOffset = 0;
+        uint32_t glyphCount = 0;
+        TextDraw draw;
+    };
+    std::vector<TextBatchSnapshot> m_cachedTextBatch;
+    bool m_textBatchDirty = true;
 
     VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
 
@@ -273,6 +290,7 @@ private:
         std::array<float, 16> geometry{}; // x/y/size, color, UVs
         int textureLayer = -1;
         bool visible = true;
+        size_t vertexOffset = std::numeric_limits<size_t>::max();
         bool operator==(const RectangleBatchSnapshot&) const = default;
     };
     std::vector<RectangleBatchSnapshot> m_cachedBatchSnapshot;

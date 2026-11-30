@@ -6,10 +6,11 @@
 #include "Text.hpp"
 #include "Texture.hpp"
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
-#include <vector>
 #include <vector>
 
 class Rectangle;
@@ -53,6 +54,7 @@ private:
     void updateAnimations(float deltaSeconds);
     void buildTextBatch();
     void syncMenus();
+    void syncRectangleBatch();
 
     struct TextDraw {
         uint32_t firstIndex = 0;
@@ -85,6 +87,33 @@ private:
     std::vector<float> m_textVertices;
     std::vector<uint32_t> m_textIndices;
     std::vector<TextDraw> m_textDraws;
+    struct TextBatchSnapshot {
+        const TextLabel* label = nullptr;
+        std::string text;
+        float scale = 0.0f;
+        float x = 0.0f;
+        float baselineY = 0.0f;
+        std::array<float, 4> color{};
+        bool visible = false;
+        bool blurEnabled = false;
+        float blurRadius = 0.0f;
+        uint32_t vertexOffset = 0;
+        uint32_t glyphCount = 0;
+        TextDraw draw;
+    };
+    std::vector<TextBatchSnapshot> m_cachedTextBatch;
+    bool m_textBatchDirty = true;
+    struct RectangleBatchSnapshot {
+        const Rectangle* rectangle = nullptr;
+        std::array<float, 16> geometry{};
+        int textureLayer = -1;
+        bool visible = true;
+        bool blurEnabled = false;
+        float blurRadius = 0.0f;
+        size_t vertexOffset = 0;
+    };
+    std::vector<RectangleBatchSnapshot> m_cachedRectangleBatch;
+    bool m_rectangleBatchDirty = true;
     std::chrono::steady_clock::time_point m_lastFrameTime{};
     static constexpr uint32_t MAX_TEXT_GLYPHS = 4096;
 };

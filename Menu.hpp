@@ -77,6 +77,8 @@ public:
     std::deque<Item>& items() { return m_items; }
 
 private:
+    void updateVisualGeometry();
+
     std::deque<Item> m_items;
     std::uint64_t m_revision = 1;
     std::optional<Animation> m_positionAnimation;

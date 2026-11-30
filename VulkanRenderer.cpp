@@ -1748,13 +1748,33 @@ void VulkanRenderer::buildBatches() {
     DrawGroup* currentGroup = nullptr;
     uint32_t baseVertex = 0;
     size_t rectangleCount = 0;
+    bool capacityWarningPrinted = false;
+    m_cachedBatchSnapshot.clear();
+    m_cachedBatchSnapshot.reserve(m_rectangles.size());
     for (Rectangle* rectangle : m_rectangles) {
-        if (!rectangle || !rectangle->visible) continue;
+        if (!rectangle) continue;
+        RectangleBatchSnapshot snapshot;
+        snapshot.rectangle = rectangle;
+        snapshot.geometry = {
+            rectangle->x, rectangle->y, rectangle->width, rectangle->height,
+            rectangle->color[0], rectangle->color[1], rectangle->color[2], rectangle->color[3],
+            rectangle->uv[0], rectangle->uv[1], rectangle->uv[2], rectangle->uv[3],
+            rectangle->uv[4], rectangle->uv[5], rectangle->uv[6], rectangle->uv[7],
+        };
+        snapshot.textureLayer = rectangle->textureLayer;
+        snapshot.visible = rectangle->visible;
+        m_cachedBatchSnapshot.push_back(snapshot);
+
+        if (!rectangle->visible) continue;
         if (rectangleCount >= MAX_RECTANGLES) {
-            std::cerr << "Renderer: rectangle batch limit of " << MAX_RECTANGLES
-                      << " reached; remaining rectangles are not drawn\n";
-            break;
+            if (!capacityWarningPrinted) {
+                std::cerr << "Renderer: rectangle batch limit of " << MAX_RECTANGLES
+                          << " reached; remaining rectangles are not drawn\n";
+                capacityWarningPrinted = true;
+            }
+            continue;
         }
+        m_cachedBatchSnapshot.back().vertexOffset = m_totalVertexCount;
 
         if (!currentGroup || currentGroup->textureLayer != rectangle->textureLayer) {
             m_drawGroups.push_back(DrawGroup{
@@ -1776,122 +1796,93 @@ void VulkanRenderer::buildBatches() {
 }
 
 bool VulkanRenderer::detectBatchArrayModification() {
-    std::vector<RectangleBatchSnapshot> current;
-    current.reserve(m_rectangles.size());
-    for (const Rectangle* rectangle : m_rectangles) {
-        if (!rectangle) continue;
-        RectangleBatchSnapshot snapshot;
-        snapshot.rectangle = rectangle;
-        snapshot.geometry = {
+    if (m_batchesDirty ||
+        m_cachedBatchSnapshot.size() != m_rectangles.size())
+        return m_batchesDirty = true;
+
+    bool geometryChanged = false;
+    for (size_t index = 0; index < m_rectangles.size(); ++index) {
+        const Rectangle* rectangle = m_rectangles[index];
+        if (!rectangle) return m_batchesDirty = true;
+        RectangleBatchSnapshot& cached = m_cachedBatchSnapshot[index];
+        const std::array<float, 16> geometry = {
             rectangle->x, rectangle->y, rectangle->width, rectangle->height,
             rectangle->color[0], rectangle->color[1], rectangle->color[2], rectangle->color[3],
             rectangle->uv[0], rectangle->uv[1], rectangle->uv[2], rectangle->uv[3],
             rectangle->uv[4], rectangle->uv[5], rectangle->uv[6], rectangle->uv[7],
         };
-        snapshot.textureLayer = rectangle->textureLayer;
-        snapshot.visible = rectangle->visible;
-        current.push_back(snapshot);
+        if (cached.rectangle != rectangle ||
+            cached.textureLayer != rectangle->textureLayer ||
+            cached.visible != rectangle->visible)
+            return m_batchesDirty = true;
+        if (cached.geometry != geometry) {
+            if (rectangle->visible &&
+                cached.vertexOffset != std::numeric_limits<size_t>::max()) {
+                rectangle->writeVertices(
+                    m_vertexMapped + cached.vertexOffset * 9);
+            }
+            cached.geometry = geometry;
+            geometryChanged = true;
+        }
     }
-    if (current != m_cachedBatchSnapshot) {
-        m_cachedBatchSnapshot = std::move(current);
-        m_batchesDirty = true;
-    }
-    return m_batchesDirty;
+    return geometryChanged ? false : m_batchesDirty;
 }
 
 void VulkanRenderer::updateAnimations(float deltaSeconds) {
     for (Rectangle* rectangle : m_rectangles) {
-        if (rectangle && rectangle->advanceAnimation(deltaSeconds))
-            m_batchesDirty = true;
+        if (rectangle) rectangle->advanceAnimation(deltaSeconds);
     }
     for (Menu* menu : m_menus) {
-        if (menu && menu->advanceAnimation(deltaSeconds))
-            m_batchesDirty = true;
+        if (menu) menu->advanceAnimation(deltaSeconds);
     }
 }
 
 void VulkanRenderer::buildTextBatch() {
-    m_textIndexCount = 0;
-    m_textDraws.clear();
     if (!m_textVertexMapped || !m_textIndexMapped || !m_fontAtlas.valid()) return;
 
-    uint32_t glyphCount = 0;
-    bool capacityWarningPrinted = false;
     const float atlasWidth = static_cast<float>(m_fontAtlas.width());
     const float atlasHeight = static_cast<float>(m_fontAtlas.height());
+    bool topologyChanged = m_textBatchDirty ||
+        m_cachedTextBatch.size() != m_textLabels.size();
+    if (!topologyChanged) {
+        for (size_t index = 0; index < m_textLabels.size(); ++index) {
+            const TextLabel* label = m_textLabels[index];
+            const TextBatchSnapshot& cached = m_cachedTextBatch[index];
+            if (!label || cached.label != label ||
+                cached.text != label->text || cached.scale != label->scale ||
+                cached.visible != label->visible)
+                topologyChanged = true;
+        }
+    }
 
-    TextDraw* activeTextDraw = nullptr;
-    auto writeGlyphQuad = [&](float left, float top, float width, float height,
-                              const FontGlyph& glyph, const TextLabel& label) {
-        if (glyphCount >= MAX_TEXT_GLYPHS) {
-            if (!capacityWarningPrinted) {
-                std::cerr << "Text: batch limit of " << MAX_TEXT_GLYPHS
-                          << " glyphs reached; remaining text was truncated\n";
-                capacityWarningPrinted = true;
-            }
-            return false;
+    auto updateLabel = [&](TextBatchSnapshot& snapshot, bool writeIndices,
+                           bool* capacityWarningPrinted) {
+        const TextLabel& label = *snapshot.label;
+        TextDraw& draw = snapshot.draw;
+        draw = {};
+        draw.firstIndex = (snapshot.vertexOffset / 4) * 6;
+        draw.backdropBlurEnabled = label.backdropBlurEnabled;
+        draw.backdropBlurRadius = label.backdropBlurRadius;
+        snapshot.x = label.x;
+        snapshot.baselineY = label.baselineY;
+        snapshot.color = label.color;
+        snapshot.backdropBlurEnabled = label.backdropBlurEnabled;
+        snapshot.backdropBlurRadius = label.backdropBlurRadius;
+        snapshot.visible = label.visible;
+
+        if (!label.visible || label.text.empty() ||
+            !std::isfinite(label.scale) || label.scale <= 0.0f) {
+            snapshot.glyphCount = 0;
+            return;
         }
 
-        const float right = left + width;
-        const float bottom = top + height;
-        const float uRight = static_cast<float>(glyph.width) / atlasWidth;
-        const float vBottom = static_cast<float>(glyph.height) / atlasHeight;
-        const float corners[4][9] = {
-            {left,  top,    label.color[0], label.color[1], label.color[2], label.color[3], 0.0f, 0.0f, static_cast<float>(glyph.layer)},
-            {right, top,    label.color[0], label.color[1], label.color[2], label.color[3], uRight, 0.0f, static_cast<float>(glyph.layer)},
-            {right, bottom, label.color[0], label.color[1], label.color[2], label.color[3], uRight, vBottom, static_cast<float>(glyph.layer)},
-            {left,  bottom, label.color[0], label.color[1], label.color[2], label.color[3], 0.0f, vBottom, static_cast<float>(glyph.layer)},
-        };
-        const uint32_t baseVertex = glyphCount * 4;
-        float* vertex = m_textVertexMapped + static_cast<size_t>(baseVertex) * 9;
-        for (size_t corner = 0; corner < 4; ++corner)
-            std::copy_n(corners[corner], 9, vertex + corner * 9);
-
-        uint32_t* indices = m_textIndexMapped + static_cast<size_t>(glyphCount) * 6;
-        indices[0] = baseVertex;
-        indices[1] = baseVertex + 1;
-        indices[2] = baseVertex + 2;
-        indices[3] = baseVertex;
-        indices[4] = baseVertex + 2;
-        indices[5] = baseVertex + 3;
-        if (activeTextDraw) {
-            if (activeTextDraw->indexCount == 0) {
-                activeTextDraw->x = left;
-                activeTextDraw->y = top;
-                activeTextDraw->width = width;
-                activeTextDraw->height = height;
-            } else {
-                const float right = std::max(activeTextDraw->x + activeTextDraw->width,
-                                             left + width);
-                const float bottom = std::max(activeTextDraw->y + activeTextDraw->height,
-                                              top + height);
-                activeTextDraw->x = std::min(activeTextDraw->x, left);
-                activeTextDraw->y = std::min(activeTextDraw->y, top);
-                activeTextDraw->width = right - activeTextDraw->x;
-                activeTextDraw->height = bottom - activeTextDraw->y;
-            }
-            activeTextDraw->indexCount += 6;
-        }
-        ++glyphCount;
-        return true;
-    };
-
-    for (const TextLabel* label : m_textLabels) {
-        if (!label || !label->visible || label->text.empty() ||
-            !std::isfinite(label->scale) || label->scale <= 0.0f) continue;
-
-        TextDraw textDraw;
-        textDraw.firstIndex = glyphCount * 6;
-        textDraw.backdropBlurEnabled = label->backdropBlurEnabled;
-        textDraw.backdropBlurRadius = label->backdropBlurRadius;
-        activeTextDraw = &textDraw;
-
-        float cursorX = label->x;
-        float baselineY = label->baselineY;
-        for (unsigned char character : label->text) {
+        uint32_t glyphCount = 0;
+        float cursorX = label.x;
+        float baselineY = label.baselineY;
+        for (unsigned char character : label.text) {
             if (character == '\n') {
-                cursorX = label->x;
-                baselineY += static_cast<float>(m_fontAtlas.lineHeight()) * label->scale;
+                cursorX = label.x;
+                baselineY += static_cast<float>(m_fontAtlas.lineHeight()) * label.scale;
                 continue;
             }
             if (character == '\r') continue;
@@ -1900,25 +1891,106 @@ void VulkanRenderer::buildTextBatch() {
             if (!glyph) continue;
             if (character == '\t') {
                 const FontGlyph* space = m_fontAtlas.glyph(' ');
-                cursorX += (space ? space->advance : 12.0f) * 4.0f * label->scale;
+                cursorX += (space ? space->advance : 12.0f) * 4.0f * label.scale;
                 continue;
             }
 
             if (glyph->width > 0 && glyph->height > 0) {
-                const float left = cursorX + glyph->bearingX * label->scale;
-                const float top = baselineY - glyph->bearingY * label->scale;
-                const bool written = writeGlyphQuad(
-                    left, top, glyph->width * label->scale,
-                    glyph->height * label->scale, *glyph, *label);
-                if (!written) break;
+                if (snapshot.vertexOffset / 4 + glyphCount >= MAX_TEXT_GLYPHS) {
+                    if (!*capacityWarningPrinted) {
+                        std::cerr << "Text: batch limit of " << MAX_TEXT_GLYPHS
+                                  << " glyphs reached; remaining text was truncated\n";
+                        *capacityWarningPrinted = true;
+                    }
+                    break;
+                }
+                const float left = cursorX + glyph->bearingX * label.scale;
+                const float top = baselineY - glyph->bearingY * label.scale;
+                const float width = glyph->width * label.scale;
+                const float height = glyph->height * label.scale;
+                const float right = left + width;
+                const float bottom = top + height;
+                const float uvRight = static_cast<float>(glyph->width) / atlasWidth;
+                const float vBottom = static_cast<float>(glyph->height) / atlasHeight;
+                const float corners[4][9] = {
+                    {left, top, label.color[0], label.color[1], label.color[2], label.color[3], 0.0f, 0.0f, static_cast<float>(glyph->layer)},
+                    {right, top, label.color[0], label.color[1], label.color[2], label.color[3], uvRight, 0.0f, static_cast<float>(glyph->layer)},
+                    {right, bottom, label.color[0], label.color[1], label.color[2], label.color[3], uvRight, vBottom, static_cast<float>(glyph->layer)},
+                    {left, bottom, label.color[0], label.color[1], label.color[2], label.color[3], 0.0f, vBottom, static_cast<float>(glyph->layer)},
+                };
+                const uint32_t baseVertex = snapshot.vertexOffset + glyphCount * 4;
+                float* vertices =
+                    m_textVertexMapped + static_cast<size_t>(baseVertex) * 9;
+                for (size_t corner = 0; corner < 4; ++corner)
+                    std::copy_n(corners[corner], 9, vertices + corner * 9);
+                if (writeIndices) {
+                    uint32_t* indices =
+                        m_textIndexMapped + static_cast<size_t>(draw.firstIndex +
+                                                                glyphCount * 6);
+                    indices[0] = baseVertex;
+                    indices[1] = baseVertex + 1;
+                    indices[2] = baseVertex + 2;
+                    indices[3] = baseVertex;
+                    indices[4] = baseVertex + 2;
+                    indices[5] = baseVertex + 3;
+                }
+                if (draw.indexCount == 0) {
+                    draw.x = left;
+                    draw.y = top;
+                    draw.width = width;
+                    draw.height = height;
+                } else {
+                    const float oldRight = draw.x + draw.width;
+                    const float oldBottom = draw.y + draw.height;
+                    draw.x = std::min(draw.x, left);
+                    draw.y = std::min(draw.y, top);
+                    draw.width = std::max(oldRight, right) - draw.x;
+                    draw.height = std::max(oldBottom, bottom) - draw.y;
+                }
+                draw.indexCount += 6;
+                ++glyphCount;
             }
-            cursorX += glyph->advance * label->scale;
+            cursorX += glyph->advance * label.scale;
         }
-        activeTextDraw = nullptr;
-        if (textDraw.indexCount > 0) m_textDraws.push_back(textDraw);
-        if (glyphCount >= MAX_TEXT_GLYPHS) break;
+        snapshot.glyphCount = glyphCount;
+    };
+
+    m_textDraws.clear();
+    if (topologyChanged) {
+        m_cachedTextBatch.clear();
+        m_cachedTextBatch.reserve(m_textLabels.size());
+        uint32_t glyphOffset = 0;
+        bool capacityWarningPrinted = false;
+        for (const TextLabel* label : m_textLabels) {
+            TextBatchSnapshot snapshot;
+            snapshot.label = label;
+            snapshot.text = label ? label->text : "";
+            snapshot.scale = label ? label->scale : 0.0f;
+            snapshot.vertexOffset = glyphOffset * 4;
+            if (label)
+                updateLabel(snapshot, true, &capacityWarningPrinted);
+            glyphOffset += snapshot.glyphCount;
+            m_cachedTextBatch.push_back(std::move(snapshot));
+        }
+        m_textIndexCount = glyphOffset * 6;
+        m_textBatchDirty = false;
+    } else {
+        bool capacityWarningPrinted = false;
+        for (size_t index = 0; index < m_textLabels.size(); ++index) {
+            TextBatchSnapshot& snapshot = m_cachedTextBatch[index];
+            const TextLabel& label = *m_textLabels[index];
+            if (snapshot.x != label.x ||
+                snapshot.baselineY != label.baselineY ||
+                snapshot.color != label.color ||
+                snapshot.backdropBlurEnabled != label.backdropBlurEnabled ||
+                snapshot.backdropBlurRadius != label.backdropBlurRadius)
+                updateLabel(snapshot, false, &capacityWarningPrinted);
+        }
     }
-    m_textIndexCount = glyphCount * 6;
+    for (const TextBatchSnapshot& snapshot : m_cachedTextBatch) {
+        if (snapshot.draw.indexCount > 0)
+            m_textDraws.push_back(snapshot.draw);
+    }
 }
 
 void VulkanRenderer::transitionImage(VkCommandBuffer commandBuffer, VkImage image,
@@ -2176,6 +2248,7 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex) {
             ++listIndex;
             continue;
         }
+        if (visibleRectangleIndex >= MAX_RECTANGLES) break;
         bool blurThisRectangle = false;
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
         blurThisRectangle = rectangle->backdropBlurEnabled;
@@ -2183,7 +2256,8 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex) {
         size_t nextListIndex = listIndex + 1;
         uint32_t rectangleCount = 1;
         if (!blurThisRectangle) {
-            while (nextListIndex < m_rectangles.size()) {
+            while (nextListIndex < m_rectangles.size() &&
+                   rectangleCount < MAX_RECTANGLES - visibleRectangleIndex) {
                 const Rectangle* next = m_rectangles[nextListIndex];
                 if (!next || !next->visible) {
                     ++nextListIndex;
@@ -2432,6 +2506,7 @@ void VulkanRenderer::removeRectangle(Rectangle* rect) {
 int VulkanRenderer::addText(TextLabel* text) {
     if (!text) return -1;
     m_textLabels.push_back(text);
+    m_textBatchDirty = true;
     return static_cast<int>(m_textLabels.size()) - 1;
 }
 
@@ -2439,6 +2514,7 @@ void VulkanRenderer::removeText(TextLabel* text) {
     m_textLabels.erase(
         std::remove(m_textLabels.begin(), m_textLabels.end(), text),
         m_textLabels.end());
+    m_textBatchDirty = true;
 }
 
 int VulkanRenderer::addMenu(Menu* menu) {
@@ -2483,13 +2559,40 @@ void VulkanRenderer::syncMenus() {
         if (!snapshot.menu ||
             snapshot.revision == snapshot.menu->revision())
             continue;
+        size_t rectangleIndex = 0;
+        size_t labelIndex = 0;
+        bool structureUnchanged = true;
+        for (Menu::Item& item : snapshot.menu->items()) {
+            if (rectangleIndex >= snapshot.rectangles.size() ||
+                snapshot.rectangles[rectangleIndex++] != &item.background ||
+                labelIndex >= snapshot.labels.size() ||
+                snapshot.labels[labelIndex++] != &item.label) {
+                structureUnchanged = false;
+                break;
+            }
+            if (snapshot.menu->getLineSpacing() > 0.0f &&
+                (rectangleIndex >= snapshot.rectangles.size() ||
+                 snapshot.rectangles[rectangleIndex++] != &item.spacingBelow)) {
+                structureUnchanged = false;
+                break;
+            }
+        }
+        const size_t expectedRectangles = snapshot.menu->itemCount() *
+            (snapshot.menu->getLineSpacing() > 0.0f ? 2 : 1);
+        structureUnchanged =
+            structureUnchanged &&
+            rectangleIndex == expectedRectangles &&
+            rectangleIndex == snapshot.rectangles.size() &&
+            labelIndex == snapshot.labels.size();
+        snapshot.revision = snapshot.menu->revision();
+        if (structureUnchanged) continue;
+
         for (Rectangle* rectangle : snapshot.rectangles)
             removeRectangle(rectangle);
         for (TextLabel* label : snapshot.labels)
             removeText(label);
         snapshot.rectangles.clear();
         snapshot.labels.clear();
-        snapshot.revision = snapshot.menu->revision();
         for (Menu::Item& item : snapshot.menu->items()) {
             snapshot.rectangles.push_back(&item.background);
             snapshot.labels.push_back(&item.label);

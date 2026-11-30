@@ -105,12 +105,14 @@ void MetalRenderer::destroy() {
 int MetalRenderer::addRectangle(Rectangle* rectangle) {
     if (!rectangle) return -1;
     m_rectangles.push_back(rectangle);
+    m_rectangleBatchDirty = true;
     return static_cast<int>(m_rectangles.size()) - 1;
 }
 
 void MetalRenderer::removeRectangle(Rectangle* rectangle) {
     m_rectangles.erase(std::remove(m_rectangles.begin(), m_rectangles.end(), rectangle),
                        m_rectangles.end());
+    m_rectangleBatchDirty = true;
 }
 
 int MetalRenderer::addTexture(TextureRecord texture) {
@@ -195,12 +197,14 @@ bool MetalRenderer::uploadTextures() {
 int MetalRenderer::addText(TextLabel* text) {
     if (!text) return -1;
     m_textLabels.push_back(text);
+    m_textBatchDirty = true;
     return static_cast<int>(m_textLabels.size()) - 1;
 }
 
 void MetalRenderer::removeText(TextLabel* text) {
     m_textLabels.erase(std::remove(m_textLabels.begin(), m_textLabels.end(), text),
                        m_textLabels.end());
+    m_textBatchDirty = true;
 }
 
 int MetalRenderer::addTextBox(TextBox* textBox) {
@@ -262,15 +266,43 @@ void MetalRenderer::removeMenu(Menu* menu) {
 
 void MetalRenderer::syncMenus() {
     for (MenuSnapshot& snapshot : m_menuSnapshots) {
-        if (snapshot.menu && snapshot.revision == snapshot.menu->revision())
+        if (!snapshot.menu ||
+            snapshot.revision == snapshot.menu->revision())
             continue;
+        size_t rectangleIndex = 0;
+        size_t labelIndex = 0;
+        bool structureUnchanged = true;
+        for (Menu::Item& item : snapshot.menu->items()) {
+            if (rectangleIndex >= snapshot.rectangles.size() ||
+                snapshot.rectangles[rectangleIndex++] != &item.background ||
+                labelIndex >= snapshot.labels.size() ||
+                snapshot.labels[labelIndex++] != &item.label) {
+                structureUnchanged = false;
+                break;
+            }
+            if (snapshot.menu->getLineSpacing() > 0.0f &&
+                (rectangleIndex >= snapshot.rectangles.size() ||
+                 snapshot.rectangles[rectangleIndex++] != &item.spacingBelow)) {
+                structureUnchanged = false;
+                break;
+            }
+        }
+        const size_t expectedRectangles = snapshot.menu->itemCount() *
+            (snapshot.menu->getLineSpacing() > 0.0f ? 2 : 1);
+        structureUnchanged =
+            structureUnchanged &&
+            rectangleIndex == expectedRectangles &&
+            rectangleIndex == snapshot.rectangles.size() &&
+            labelIndex == snapshot.labels.size();
+        snapshot.revision = snapshot.menu->revision();
+        if (structureUnchanged) continue;
+
         for (Rectangle* rectangle : snapshot.rectangles)
             removeRectangle(rectangle);
         for (TextLabel* label : snapshot.labels)
             removeText(label);
         snapshot.rectangles.clear();
         snapshot.labels.clear();
-        snapshot.revision = snapshot.menu->revision();
         for (Menu::Item& item : snapshot.menu->items()) {
             snapshot.rectangles.push_back(&item.background);
             snapshot.labels.push_back(&item.label);
@@ -341,32 +373,51 @@ void MetalRenderer::updateAnimations(float deltaSeconds) {
 }
 
 void MetalRenderer::buildTextBatch() {
-    m_textVertices.clear();
-    m_textIndices.clear();
-    m_textDraws.clear();
     if (!m_fontAtlas.valid()) return;
 
-    uint32_t glyphCount = 0;
     const float atlasWidth = static_cast<float>(m_fontAtlas.width());
     const float atlasHeight = static_cast<float>(m_fontAtlas.height());
-    bool capacityWarningPrinted = false;
+    bool topologyChanged = m_textBatchDirty ||
+        m_cachedTextBatch.size() != m_textLabels.size();
+    if (!topologyChanged) {
+        for (size_t index = 0; index < m_textLabels.size(); ++index) {
+            const TextLabel* label = m_textLabels[index];
+            const TextBatchSnapshot& cached = m_cachedTextBatch[index];
+            if (!label || cached.label != label ||
+                cached.text != label->text || cached.scale != label->scale ||
+                cached.visible != label->visible)
+                topologyChanged = true;
+        }
+    }
 
-    for (const TextLabel* label : m_textLabels) {
-        if (!label || !label->visible || label->text.empty() ||
-            !std::isfinite(label->scale) || label->scale <= 0.0f)
-            continue;
+    auto updateLabel = [&](TextBatchSnapshot& snapshot, bool writeIndices,
+                           bool* capacityWarningPrinted) {
+        const TextLabel& label = *snapshot.label;
+        TextDraw& draw = snapshot.draw;
+        draw = {};
+        draw.firstIndex = (snapshot.vertexOffset / 4) * 6;
+        draw.blurEnabled = label.backdropBlurEnabled;
+        draw.blurRadius = label.backdropBlurRadius;
+        snapshot.x = label.x;
+        snapshot.baselineY = label.baselineY;
+        snapshot.color = label.color;
+        snapshot.blurEnabled = label.backdropBlurEnabled;
+        snapshot.blurRadius = label.backdropBlurRadius;
+        snapshot.visible = label.visible;
 
-        TextDraw draw;
-        draw.firstIndex = static_cast<uint32_t>(m_textIndices.size());
-        draw.blurEnabled = label->backdropBlurEnabled;
-        draw.blurRadius = label->backdropBlurRadius;
-        float cursorX = label->x;
-        float baselineY = label->baselineY;
+        if (!label.visible || label.text.empty() ||
+            !std::isfinite(label.scale) || label.scale <= 0.0f) {
+            snapshot.glyphCount = 0;
+            return;
+        }
 
-        for (unsigned char character : label->text) {
+        uint32_t glyphCount = 0;
+        float cursorX = label.x;
+        float baselineY = label.baselineY;
+        for (unsigned char character : label.text) {
             if (character == '\n') {
-                cursorX = label->x;
-                baselineY += static_cast<float>(m_fontAtlas.lineHeight()) * label->scale;
+                cursorX = label.x;
+                baselineY += static_cast<float>(m_fontAtlas.lineHeight()) * label.scale;
                 continue;
             }
             if (character == '\r') continue;
@@ -374,41 +425,45 @@ void MetalRenderer::buildTextBatch() {
             if (!glyph) continue;
             if (character == '\t') {
                 const FontGlyph* space = m_fontAtlas.glyph(' ');
-                cursorX += (space ? space->advance : 12.0f) * 4.0f * label->scale;
+                cursorX += (space ? space->advance : 12.0f) * 4.0f * label.scale;
                 continue;
             }
 
             if (glyph->width > 0 && glyph->height > 0) {
-                if (glyphCount >= MAX_TEXT_GLYPHS) {
-                    if (!capacityWarningPrinted) {
+                if (snapshot.vertexOffset / 4 + glyphCount >= MAX_TEXT_GLYPHS) {
+                    if (!*capacityWarningPrinted) {
                         std::cerr << "Metal renderer: text batch limit reached; "
                                      "remaining glyphs were truncated\n";
-                        capacityWarningPrinted = true;
+                        *capacityWarningPrinted = true;
                     }
                     break;
                 }
-                const float left = cursorX + glyph->bearingX * label->scale;
-                const float top = baselineY - glyph->bearingY * label->scale;
-                const float width = glyph->width * label->scale;
-                const float height = glyph->height * label->scale;
+                const float left = cursorX + glyph->bearingX * label.scale;
+                const float top = baselineY - glyph->bearingY * label.scale;
+                const float width = glyph->width * label.scale;
+                const float height = glyph->height * label.scale;
                 const float right = left + width;
                 const float bottom = top + height;
                 const float uvRight = static_cast<float>(glyph->width) / atlasWidth;
                 const float uvBottom = static_cast<float>(glyph->height) / atlasHeight;
                 const float vertices[4][9] = {
-                    {left, top, label->color[0], label->color[1], label->color[2], label->color[3], 0, 0, static_cast<float>(glyph->layer)},
-                    {right, top, label->color[0], label->color[1], label->color[2], label->color[3], uvRight, 0, static_cast<float>(glyph->layer)},
-                    {right, bottom, label->color[0], label->color[1], label->color[2], label->color[3], uvRight, uvBottom, static_cast<float>(glyph->layer)},
-                    {left, bottom, label->color[0], label->color[1], label->color[2], label->color[3], 0, uvBottom, static_cast<float>(glyph->layer)},
+                    {left, top, label.color[0], label.color[1], label.color[2], label.color[3], 0, 0, static_cast<float>(glyph->layer)},
+                    {right, top, label.color[0], label.color[1], label.color[2], label.color[3], uvRight, 0, static_cast<float>(glyph->layer)},
+                    {right, bottom, label.color[0], label.color[1], label.color[2], label.color[3], uvRight, uvBottom, static_cast<float>(glyph->layer)},
+                    {left, bottom, label.color[0], label.color[1], label.color[2], label.color[3], 0, uvBottom, static_cast<float>(glyph->layer)},
                 };
-                const uint32_t baseVertex = glyphCount * 4;
-                for (const auto& vertex : vertices)
-                    m_textVertices.insert(m_textVertices.end(), std::begin(vertex),
-                                          std::end(vertex));
-                const uint32_t indices[6] = {baseVertex, baseVertex + 1,
-                    baseVertex + 2, baseVertex, baseVertex + 2, baseVertex + 3};
-                m_textIndices.insert(m_textIndices.end(), std::begin(indices),
-                                     std::end(indices));
+                const uint32_t baseVertex = snapshot.vertexOffset + glyphCount * 4;
+                for (size_t corner = 0; corner < 4; ++corner)
+                    std::copy_n(vertices[corner], 9,
+                                m_textVertices.data() +
+                                    static_cast<size_t>(baseVertex + corner) * 9);
+                if (writeIndices) {
+                    const uint32_t indices[6] = {baseVertex, baseVertex + 1,
+                        baseVertex + 2, baseVertex, baseVertex + 2, baseVertex + 3};
+                    std::copy_n(indices, 6,
+                                m_textIndices.data() + draw.firstIndex +
+                                    glyphCount * 6);
+                }
 
                 if (draw.indexCount == 0) {
                     draw.x = left;
@@ -426,10 +481,150 @@ void MetalRenderer::buildTextBatch() {
                 draw.indexCount += 6;
                 ++glyphCount;
             }
-            cursorX += glyph->advance * label->scale;
+            cursorX += glyph->advance * label.scale;
         }
-        if (draw.indexCount > 0) m_textDraws.push_back(draw);
-        if (glyphCount >= MAX_TEXT_GLYPHS) break;
+        snapshot.glyphCount = glyphCount;
+    };
+
+    m_textDraws.clear();
+    if (topologyChanged) {
+        m_cachedTextBatch.clear();
+        m_cachedTextBatch.reserve(m_textLabels.size());
+        uint32_t glyphOffset = 0;
+        bool capacityWarningPrinted = false;
+        m_textVertices.resize(MAX_TEXT_GLYPHS * 4 * 9);
+        m_textIndices.resize(MAX_TEXT_GLYPHS * 6);
+        for (const TextLabel* label : m_textLabels) {
+            TextBatchSnapshot snapshot;
+            snapshot.label = label;
+            snapshot.text = label ? label->text : "";
+            snapshot.scale = label ? label->scale : 0.0f;
+            snapshot.vertexOffset = glyphOffset * 4;
+            if (label)
+                updateLabel(snapshot, true, &capacityWarningPrinted);
+            glyphOffset += snapshot.glyphCount;
+            m_cachedTextBatch.push_back(std::move(snapshot));
+        }
+        m_textVertices.resize(glyphOffset * 4 * 9);
+        m_textIndices.resize(glyphOffset * 6);
+        m_textBatchDirty = false;
+    } else {
+        bool capacityWarningPrinted = false;
+        for (size_t index = 0; index < m_textLabels.size(); ++index) {
+            TextBatchSnapshot& snapshot = m_cachedTextBatch[index];
+            const TextLabel& label = *m_textLabels[index];
+            if (snapshot.x != label.x ||
+                snapshot.baselineY != label.baselineY ||
+                snapshot.color != label.color ||
+                snapshot.blurEnabled != label.backdropBlurEnabled ||
+                snapshot.blurRadius != label.backdropBlurRadius)
+                updateLabel(snapshot, false, &capacityWarningPrinted);
+        }
+    }
+    for (const TextBatchSnapshot& snapshot : m_cachedTextBatch) {
+        if (snapshot.draw.indexCount > 0)
+            m_textDraws.push_back(snapshot.draw);
+    }
+}
+
+void MetalRenderer::syncRectangleBatch() {
+    bool topologyChanged = m_rectangleBatchDirty ||
+        m_cachedRectangleBatch.size() != m_rectangles.size();
+    if (!topologyChanged) {
+        for (size_t index = 0; index < m_rectangles.size(); ++index) {
+            const Rectangle* rectangle = m_rectangles[index];
+            const RectangleBatchSnapshot& cached = m_cachedRectangleBatch[index];
+            if (!rectangle || cached.rectangle != rectangle ||
+                cached.visible != rectangle->visible ||
+                cached.textureLayer != rectangle->textureLayer) {
+                topologyChanged = true;
+                break;
+            }
+        }
+    }
+
+    if (topologyChanged) {
+        m_cachedRectangleBatch.clear();
+        m_cachedRectangleBatch.reserve(m_rectangles.size());
+        m_rectangleVertices.clear();
+        m_rectangleEffects.clear();
+        m_rectangleVertices.reserve(m_rectangles.size() * 36);
+        m_rectangleEffects.reserve(m_rectangles.size() * 6);
+        for (const Rectangle* rectangle : m_rectangles) {
+            if (!rectangle) continue;
+            RectangleBatchSnapshot snapshot;
+            snapshot.rectangle = rectangle;
+            snapshot.geometry = {
+                rectangle->x, rectangle->y, rectangle->width, rectangle->height,
+                rectangle->color[0], rectangle->color[1],
+                rectangle->color[2], rectangle->color[3],
+                rectangle->uv[0], rectangle->uv[1],
+                rectangle->uv[2], rectangle->uv[3],
+                rectangle->uv[4], rectangle->uv[5],
+                rectangle->uv[6], rectangle->uv[7],
+            };
+            snapshot.textureLayer = rectangle->textureLayer;
+            snapshot.visible = rectangle->visible;
+#if defined(LYRA_ENABLE_BACKDROP_BLUR)
+            snapshot.blurEnabled = rectangle->backdropBlurEnabled;
+#else
+            snapshot.blurEnabled = false;
+#endif
+            snapshot.blurRadius = rectangle->backdropBlurRadius;
+            snapshot.vertexOffset = m_rectangleVertices.size() / 36;
+            m_cachedRectangleBatch.push_back(snapshot);
+            if (!rectangle->visible) continue;
+
+            float vertices[36];
+            rectangle->writeVertices(vertices);
+            m_rectangleVertices.insert(
+                m_rectangleVertices.end(), std::begin(vertices),
+                std::end(vertices));
+            m_rectangleEffects.insert(m_rectangleEffects.end(), {
+                snapshot.blurEnabled ? 1.0f : 0.0f,
+                snapshot.blurRadius, rectangle->x, rectangle->y,
+                rectangle->width, rectangle->height});
+        }
+        m_rectangleBatchDirty = false;
+        return;
+    }
+
+    for (size_t index = 0; index < m_rectangles.size(); ++index) {
+        const Rectangle* rectangle = m_rectangles[index];
+        RectangleBatchSnapshot& cached = m_cachedRectangleBatch[index];
+        const std::array<float, 16> geometry = {
+            rectangle->x, rectangle->y, rectangle->width, rectangle->height,
+            rectangle->color[0], rectangle->color[1],
+            rectangle->color[2], rectangle->color[3],
+            rectangle->uv[0], rectangle->uv[1],
+            rectangle->uv[2], rectangle->uv[3],
+            rectangle->uv[4], rectangle->uv[5],
+            rectangle->uv[6], rectangle->uv[7],
+        };
+#if defined(LYRA_ENABLE_BACKDROP_BLUR)
+        const bool blurEnabled = rectangle->backdropBlurEnabled;
+#else
+        const bool blurEnabled = false;
+#endif
+        if (cached.geometry == geometry &&
+            cached.blurEnabled == blurEnabled &&
+            cached.blurRadius == rectangle->backdropBlurRadius)
+            continue;
+
+        cached.geometry = geometry;
+        cached.blurEnabled = blurEnabled;
+        cached.blurRadius = rectangle->backdropBlurRadius;
+        if (!rectangle->visible) continue;
+
+        rectangle->writeVertices(
+            m_rectangleVertices.data() + cached.vertexOffset * 36);
+        const size_t effectOffset = cached.vertexOffset * 6;
+        m_rectangleEffects[effectOffset + 0] = blurEnabled ? 1.0f : 0.0f;
+        m_rectangleEffects[effectOffset + 1] = cached.blurRadius;
+        m_rectangleEffects[effectOffset + 2] = rectangle->x;
+        m_rectangleEffects[effectOffset + 3] = rectangle->y;
+        m_rectangleEffects[effectOffset + 4] = rectangle->width;
+        m_rectangleEffects[effectOffset + 5] = rectangle->height;
     }
 }
 
@@ -447,29 +642,8 @@ bool MetalRenderer::drawFrame() {
     m_lastFrameTime = now;
     updateAnimations(std::clamp(deltaSeconds, 0.0f, 0.1f));
     syncMenus();
+    syncRectangleBatch();
     buildTextBatch();
-
-    m_rectangleVertices.clear();
-    m_rectangleEffects.clear();
-    if (m_rectangleVertices.capacity() < m_rectangles.size() * 36)
-        m_rectangleVertices.reserve(m_rectangles.size() * 36);
-    if (m_rectangleEffects.capacity() < m_rectangles.size() * 6)
-        m_rectangleEffects.reserve(m_rectangles.size() * 6);
-    for (const Rectangle* rectangle : m_rectangles) {
-        if (!rectangle || !rectangle->visible) continue;
-        float vertices[36];
-        rectangle->writeVertices(vertices);
-        m_rectangleVertices.insert(m_rectangleVertices.end(), std::begin(vertices),
-                                   std::end(vertices));
-        m_rectangleEffects.insert(m_rectangleEffects.end(), {
-#if defined(LYRA_ENABLE_BACKDROP_BLUR)
-            rectangle->backdropBlurEnabled ? 1.0f : 0.0f,
-#else
-            0.0f,
-#endif
-            rectangle->backdropBlurRadius, rectangle->x, rectangle->y,
-            rectangle->width, rectangle->height});
-    }
 
     m_textDrawMetadata.clear();
     if (m_textDrawMetadata.capacity() < m_textDraws.size() * 8)

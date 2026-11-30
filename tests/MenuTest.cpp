@@ -36,9 +36,13 @@ int main() {
     assert(menu.itemCount() == 0);
 
     menu.addItem("Animated");
+    const auto* animatedItem = &menu.items()[0];
+    const auto animationRevision = menu.revision();
     assert(menu.animateTo(100.0f, 150.0f, 1.0f));
     assert(menu.animationActive());
     assert(menu.advanceAnimation(0.25f));
+    assert(&menu.items()[0] == animatedItem);
+    assert(menu.revision() == animationRevision);
     assert(menu.items()[0].background.x > 20.0f);
     assert(menu.items()[0].label.x > 20.0f);
     assert(menu.advanceAnimation(1.0f));
