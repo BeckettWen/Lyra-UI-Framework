@@ -234,22 +234,19 @@ int MetalRenderer::addMenu(Menu* menu) {
     MenuSnapshot snapshot;
     snapshot.menu = menu;
     snapshot.revision = menu->revision();
-    for (Menu::Item& item : menu->items()) {
-        snapshot.rectangles.push_back(&item.background);
-        snapshot.labels.push_back(&item.label);
-        addRectangle(&item.background);
-        if (menu->getLineSpacing() > 0.0f) {
-            snapshot.rectangles.push_back(&item.spacingBelow);
-            addRectangle(&item.spacingBelow);
-        }
-        addText(&item.label);
-    }
+    menu->collectVisuals(snapshot.rectangles, snapshot.labels);
+    for (Rectangle* rectangle : snapshot.rectangles) addRectangle(rectangle);
+    for (TextLabel* label : snapshot.labels) addText(label);
     m_menuSnapshots.push_back(std::move(snapshot));
     return static_cast<int>(m_menus.size()) - 1;
 }
 
 void MetalRenderer::removeMenu(Menu* menu) {
     if (!menu) return;
+    if (m_focusedMenu == menu) {
+        menu->setFocused(false);
+        m_focusedMenu = nullptr;
+    }
     m_menus.erase(
         std::remove(m_menus.begin(), m_menus.end(), menu),
         m_menus.end());
@@ -269,50 +266,29 @@ void MetalRenderer::syncMenus() {
         if (!snapshot.menu ||
             snapshot.revision == snapshot.menu->revision())
             continue;
-        size_t rectangleIndex = 0;
-        size_t labelIndex = 0;
-        bool structureUnchanged = true;
-        for (Menu::Item& item : snapshot.menu->items()) {
-            if (rectangleIndex >= snapshot.rectangles.size() ||
-                snapshot.rectangles[rectangleIndex++] != &item.background ||
-                labelIndex >= snapshot.labels.size() ||
-                snapshot.labels[labelIndex++] != &item.label) {
-                structureUnchanged = false;
-                break;
-            }
-            if (snapshot.menu->getLineSpacing() > 0.0f &&
-                (rectangleIndex >= snapshot.rectangles.size() ||
-                 snapshot.rectangles[rectangleIndex++] != &item.spacingBelow)) {
-                structureUnchanged = false;
-                break;
-            }
-        }
-        const size_t expectedRectangles = snapshot.menu->itemCount() *
-            (snapshot.menu->getLineSpacing() > 0.0f ? 2 : 1);
-        structureUnchanged =
-            structureUnchanged &&
-            rectangleIndex == expectedRectangles &&
-            rectangleIndex == snapshot.rectangles.size() &&
-            labelIndex == snapshot.labels.size();
+        std::vector<Rectangle*> rectangles;
+        std::vector<TextLabel*> labels;
+        snapshot.menu->collectVisuals(rectangles, labels);
         snapshot.revision = snapshot.menu->revision();
-        if (structureUnchanged) continue;
+        if (rectangles == snapshot.rectangles && labels == snapshot.labels) continue;
 
-        for (Rectangle* rectangle : snapshot.rectangles)
-            removeRectangle(rectangle);
-        for (TextLabel* label : snapshot.labels)
-            removeText(label);
-        snapshot.rectangles.clear();
-        snapshot.labels.clear();
-        for (Menu::Item& item : snapshot.menu->items()) {
-            snapshot.rectangles.push_back(&item.background);
-            snapshot.labels.push_back(&item.label);
-            addRectangle(&item.background);
-            if (snapshot.menu->getLineSpacing() > 0.0f) {
-                snapshot.rectangles.push_back(&item.spacingBelow);
-                addRectangle(&item.spacingBelow);
-            }
-            addText(&item.label);
-        }
+        const auto replace = [](auto& batch, const auto& oldItems, const auto& newItems) {
+            auto first = std::find_if(batch.begin(), batch.end(), [&](auto* item) {
+                return std::find(oldItems.begin(), oldItems.end(), item) != oldItems.end();
+            });
+            const auto offset = static_cast<std::size_t>(first - batch.begin());
+            batch.erase(std::remove_if(batch.begin(), batch.end(), [&](auto* item) {
+                return std::find(oldItems.begin(), oldItems.end(), item) != oldItems.end();
+            }), batch.end());
+            batch.insert(batch.begin() + std::min(offset, batch.size()),
+                         newItems.begin(), newItems.end());
+        };
+        replace(m_rectangles, snapshot.rectangles, rectangles);
+        replace(m_textLabels, snapshot.labels, labels);
+        snapshot.rectangles = std::move(rectangles);
+        snapshot.labels = std::move(labels);
+        m_rectangleBatchDirty = true;
+        m_textBatchDirty = true;
     }
 }
 
@@ -329,20 +305,59 @@ void MetalRenderer::dispatchKey(int key, int scancode, int action, int mods) {
     (void)scancode;
     (void)mods;
     if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
-    if (key != GLFW_KEY_BACKSPACE) return;
-
     for (TextBox* textBox : m_textBoxes) {
         if (textBox && textBox->focused()) {
-            textBox->backspace();
+            if (key == GLFW_KEY_BACKSPACE) textBox->backspace();
             return;
         }
     }
+    if (!m_focusedMenu) return;
+    switch (key) {
+    case GLFW_KEY_UP: m_focusedMenu->handleKey(Menu::Key::Up); break;
+    case GLFW_KEY_DOWN: m_focusedMenu->handleKey(Menu::Key::Down); break;
+    case GLFW_KEY_LEFT: m_focusedMenu->handleKey(Menu::Key::Left); break;
+    case GLFW_KEY_RIGHT: m_focusedMenu->handleKey(Menu::Key::Right); break;
+    case GLFW_KEY_ENTER:
+    case GLFW_KEY_KP_ENTER: m_focusedMenu->handleKey(Menu::Key::Activate); break;
+    }
+}
+
+void MetalRenderer::dispatchMouseMove(double cursorX, double cursorY) {
+    m_cursorInside = true;
+    m_cursorX = cursorX;
+    m_cursorY = cursorY;
+    syncMenus();
+    Rectangle* hit = nullptr;
+    for (auto it = m_rectangles.rbegin(); it != m_rectangles.rend(); ++it) {
+        const Rectangle* rectangle = *it;
+        if (rectangle && rectangle->visible &&
+            cursorX >= rectangle->x && cursorX <= rectangle->x + rectangle->width &&
+            cursorY >= rectangle->y && cursorY <= rectangle->y + rectangle->height) {
+            hit = *it;
+            break;
+        }
+    }
+    bool handled = false;
+    for (auto it = m_menuSnapshots.rbegin(); it != m_menuSnapshots.rend(); ++it) {
+        if (!handled && hit && std::find(it->rectangles.begin(),
+                                         it->rectangles.end(), hit) != it->rectangles.end()) {
+            handled = it->menu->handlePointerMove(cursorX, cursorY);
+        } else {
+            it->menu->clearHover();
+        }
+    }
+}
+
+void MetalRenderer::dispatchMouseLeave() {
+    m_cursorInside = false;
+    for (Menu* menu : m_menus) if (menu) menu->clearHover();
 }
 
 void MetalRenderer::dispatchMouseButton(int button, int action, int mods,
                                         double cursorX, double cursorY) {
     (void)mods;
     if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
+    syncMenus();
 
     TextBox* hitTextBox = nullptr;
     for (auto it = m_textBoxes.rbegin(); it != m_textBoxes.rend(); ++it) {
@@ -354,14 +369,31 @@ void MetalRenderer::dispatchMouseButton(int button, int action, int mods,
     for (TextBox* textBox : m_textBoxes)
         if (textBox) textBox->setFocused(textBox == hitTextBox);
 
+    Rectangle* hit = nullptr;
     for (auto it = m_rectangles.rbegin(); it != m_rectangles.rend(); ++it) {
         Rectangle* rectangle = *it;
         if (rectangle && rectangle->enabled && rectangle->visible &&
             rectangle->contains(cursorX, cursorY)) {
-            auto callback = rectangle->onClick;
-            if (callback) callback();
-            return;
+            hit = rectangle;
+            break;
         }
+    }
+    Menu* hitMenu = nullptr;
+    for (auto it = m_menuSnapshots.rbegin(); it != m_menuSnapshots.rend(); ++it) {
+        if (hit && std::find(it->rectangles.begin(), it->rectangles.end(), hit) !=
+                       it->rectangles.end()) {
+            hitMenu = it->menu;
+            break;
+        }
+    }
+    if (m_focusedMenu && m_focusedMenu != hitMenu) m_focusedMenu->setFocused(false);
+    m_focusedMenu = hitMenu;
+    if (hitMenu) {
+        hitMenu->setFocused(true);
+        hitMenu->handlePointerPress(cursorX, cursorY);
+    } else if (hit) {
+        auto callback = hit->onClick;
+        if (callback) callback();
     }
 }
 
@@ -642,6 +674,7 @@ bool MetalRenderer::drawFrame() {
     m_lastFrameTime = now;
     updateAnimations(std::clamp(deltaSeconds, 0.0f, 0.1f));
     syncMenus();
+    if (m_cursorInside) dispatchMouseMove(m_cursorX, m_cursorY);
     syncRectangleBatch();
     buildTextBatch();
 

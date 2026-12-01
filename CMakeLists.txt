@@ -259,6 +259,29 @@ if(BUILD_TESTING)
     target_link_libraries(menu_test PRIVATE Freetype::Freetype)
     add_test(NAME menu COMMAND menu_test)
 
+    add_executable(menu_input_test
+        Animation.cpp
+        Menu.cpp
+        Rectangle.cpp
+        Text.cpp
+        TextBox.cpp
+        Texture.cpp
+        tests/MenuInputTest.cpp
+    )
+    target_include_directories(menu_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(menu_input_test PRIVATE glfw Freetype::Freetype)
+    if(APPLE)
+        target_sources(menu_input_test PRIVATE MetalRenderer.mm MetalRenderer.swift)
+        target_compile_definitions(menu_input_test PRIVATE LYRA_USE_METAL=1)
+        target_link_libraries(menu_input_test PRIVATE
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore")
+    else()
+        target_sources(menu_input_test PRIVATE VulkanRenderer.cpp)
+        target_compile_definitions(menu_input_test PRIVATE LYRA_USE_VULKAN=1)
+        target_link_libraries(menu_input_test PRIVATE Vulkan::Vulkan)
+    endif()
+    add_test(NAME menu_input COMMAND menu_input_test)
+
     add_executable(view_layout_test
         Animation.cpp
         Rectangle.cpp

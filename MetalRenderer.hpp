@@ -42,6 +42,8 @@ public:
     void dispatchKey(int key, int scancode, int action, int mods);
     void dispatchMouseButton(int button, int action, int mods,
                              double cursorX, double cursorY);
+    void dispatchMouseMove(double cursorX, double cursorY);
+    void dispatchMouseLeave();
     bool drawFrame();
     void framebufferResized(int fbWidth, int fbHeight,
                             int winWidth, int winHeight);
@@ -72,6 +74,9 @@ private:
     std::vector<Rectangle*> m_rectangles;
     std::vector<TextBox*> m_textBoxes;
     std::vector<Menu*> m_menus;
+    Menu* m_focusedMenu = nullptr;
+    double m_cursorX = 0.0, m_cursorY = 0.0;
+    bool m_cursorInside = false;
     struct MenuSnapshot {
         Menu* menu = nullptr;
         std::uint64_t revision = 0;

@@ -88,6 +88,8 @@ public:
     // cursor. Only a left-button press invokes onClick.
     void dispatchMouseButton(int button, int action, int mods,
                              double cursorX, double cursorY);
+    void dispatchMouseMove(double cursorX, double cursorY);
+    void dispatchMouseLeave();
 
     // Draw one frame: rebuild batches, record, submit, present.
     // Returns false on unrecoverable error.
@@ -310,6 +312,9 @@ private:
     std::vector<Rectangle*> m_rectangles;
     std::vector<TextBox*> m_textBoxes;
     std::vector<Menu*> m_menus;
+    Menu* m_focusedMenu = nullptr;
+    double m_cursorX = 0.0, m_cursorY = 0.0;
+    bool m_cursorInside = false;
     struct MenuSnapshot {
         Menu* menu = nullptr;
         std::uint64_t revision = 0;

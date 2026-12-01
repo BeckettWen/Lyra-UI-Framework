@@ -155,6 +155,27 @@ window.setKeyCallback([&renderer](int key, int scancode,
   registered in the existing rectangle render array as a solid spacer.
 - `Renderer::addMenu()` and `Renderer::removeMenu()` register or unregister a
   menu's rectangle and text components across the Metal and Vulkan backends.
+- Rows under the pointer blend their background toward gray by `hoverGrayMix`;
+  alpha is unchanged. Keyboard selection uses the same highlight.
+- `createSubmenu(index)` creates a menu owned by its parent. Hover a row to
+  show its submenu temporarily, or click its right arrow to keep it open. Use
+  the submenu's back row to return. Nested submenus are supported.
+- Click a menu to focus it. Up/Down select enabled, visible rows, Enter activates
+  a row, Right opens its submenu, and Left returns to the parent. Focused text
+  boxes retain their editing keys.
+
+```cpp
+Menu menu(40.0f, 40.0f, 180.0f, 40.0f);
+menu.addItem("Open");
+Menu* submenu = menu.createSubmenu(0);
+submenu->addItem("Recent", [] { /* open a recent item */ });
+renderer.addMenu(&menu);
+
+window.setCursorPositionCallback(
+    [&renderer](double x, double y) { renderer.dispatchMouseMove(x, y); });
+window.setCursorEnterCallback(
+    [&renderer](bool entered) { if (!entered) renderer.dispatchMouseLeave(); });
+```
 
 ### Menu animation (Phase 9)
 - `Menu::animateTo()` and `Menu::animateBezierTo()` animate the menu origin
@@ -291,7 +312,8 @@ Visual launch examples:
 
 `--textboxes` shows two interactive text-box examples. `--blur-demo` highlights
 the existing translucent rectangle and text backdrop-blur showcase. The macOS
-blur launcher enables `--blur-demo` automatically and forwards the text-box
+blur launcher enables `--blur-demo` and `--static-menu` automatically and
+forwards the text-box
 option when supplied.
 
 On macOS, `run.sh` configures and builds the Metal backend in `build-metal`,

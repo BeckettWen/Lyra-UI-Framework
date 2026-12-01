@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -27,6 +28,8 @@ public:
         Rectangle background;
         Rectangle spacingBelow;
         TextLabel label;
+        TextLabel submenuIndicator;
+        std::unique_ptr<Menu> submenu;
     };
 
     Menu(float x, float y, float width, float rowHeight);
@@ -40,6 +43,7 @@ public:
     float textPadding = 10.0f;
     std::array<float, 4> backgroundColor = {0.18f, 0.22f, 0.28f, 1.0f};
     std::array<float, 4> textColor = {1.0f, 1.0f, 1.0f, 1.0f};
+    float hoverGrayMix = 0.15f;
     bool enabled = true;
     bool visible = true;
 
@@ -51,11 +55,22 @@ public:
                          std::function<void()> onClick);
     bool setItemEnabled(std::size_t index, bool enabled);
     bool setItemVisible(std::size_t index, bool visible);
+    Menu* createSubmenu(std::size_t index);
+    bool removeSubmenu(std::size_t index);
     void setLineSpacing(float spacing);
     float getLineSpacing() const { return lineSpacing; }
     void clear();
     void refresh();
     std::uint64_t revision() const { return m_revision; }
+
+    enum class Key { Up, Down, Left, Right, Activate };
+    bool handleKey(Key key);
+    bool handlePointerPress(double x, double y);
+    bool handlePointerMove(double x, double y);
+    void clearHover();
+    void setFocused(bool focused);
+    void collectVisuals(std::vector<Rectangle*>& rectangles,
+                        std::vector<TextLabel*>& labels);
 
     // Animates the menu origin and every visual component owned by the menu.
     // The API and repeat semantics match Rectangle position animation.
@@ -78,8 +93,25 @@ public:
 
 private:
     void updateVisualGeometry();
+    void markChanged();
+    bool displayed() const;
+    bool containsPoint(double px, double py) const;
+    bool pointerMove(double px, double py);
+    Menu* activeMenu();
+    bool selectNext(int direction);
+    void showSubmenu(std::size_t index, bool pinned);
+    void hideSubmenu();
 
     std::deque<Item> m_items;
     std::uint64_t m_revision = 1;
     std::optional<Animation> m_positionAnimation;
+    Menu* m_parent = nullptr;
+    std::optional<std::size_t> m_openSubmenu;
+    std::optional<std::size_t> m_hovered;
+    std::optional<std::size_t> m_hoverSuppressed;
+    std::optional<std::size_t> m_selected;
+    bool m_submenuPinned = false;
+    bool m_focused = false;
+    Rectangle m_backButton;
+    TextLabel m_backLabel;
 };

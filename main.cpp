@@ -30,12 +30,15 @@
 int main(int argc, char** argv) {
     bool textboxDemo = false;
     bool blurDemo = false;
+    bool staticMenu = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--textboxes" || argument == "--textbox-demo")
             textboxDemo = true;
         if (argument == "--blur-demo")
             blurDemo = true;
+        if (argument == "--static-menu")
+            staticMenu = true;
     }
 
     std::cout << lyra::version::projectName << " " << lyra::version::string
@@ -80,6 +83,18 @@ int main(int argc, char** argv) {
         [&renderer](int button, int action, int mods, double x, double y) {
             renderer.dispatchMouseButton(button, action, mods, x, y);
         });
+    window.setCursorPositionCallback(
+        [&renderer](double x, double y) { renderer.dispatchMouseMove(x, y); });
+    window.setCursorEnterCallback(
+        [&renderer, &window](bool entered) {
+            if (!entered) {
+                renderer.dispatchMouseLeave();
+            } else {
+                double x, y;
+                window.cursorPos(x, y);
+                renderer.dispatchMouseMove(x, y);
+            }
+        });
     window.setCharCallback(
         [&renderer](unsigned int codepoint) {
             renderer.dispatchChar(codepoint);
@@ -100,9 +115,13 @@ int main(int argc, char** argv) {
     demoMenu.addItem("Save", []() {
         std::cout << "menu: Save\n";
     });
+    if (Menu* submenu = demoMenu.createSubmenu(1)) {
+        submenu->addItem("Recent", []() { std::cout << "menu: Recent\n"; });
+        submenu->addItem("Browse", []() { std::cout << "menu: Browse\n"; });
+    }
     renderer.addMenu(&demoMenu);
 
-    if (!demoMenu.animateBezierTo(
+    if (!staticMenu && !demoMenu.animateBezierTo(
             315.0f, 330.0f,
             500.0f, 150.0f,
             500.0f, 360.0f,

@@ -21,6 +21,8 @@ bool Window::create(int width, int height, const char* title) {
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, onFramebufferResize);
     glfwSetMouseButtonCallback(m_window, onMouseButton);
+    glfwSetCursorPosCallback(m_window, onCursorPosition);
+    glfwSetCursorEnterCallback(m_window, onCursorEnter);
     glfwSetCharCallback(m_window, onChar);
     glfwSetKeyCallback(m_window, onKey);
 
@@ -55,6 +57,14 @@ void Window::setMouseButtonCallback(MouseButtonCallback cb) {
     m_mouseButtonCb = std::move(cb);
 }
 
+void Window::setCursorPositionCallback(CursorPositionCallback cb) {
+    m_cursorPositionCb = std::move(cb);
+}
+
+void Window::setCursorEnterCallback(CursorEnterCallback cb) {
+    m_cursorEnterCb = std::move(cb);
+}
+
 void Window::setCharCallback(CharCallback cb) {
     m_charCb = std::move(cb);
 }
@@ -81,6 +91,16 @@ void Window::onMouseButton(GLFWwindow* win, int button, int action, int mods) {
     double y = 0.0;
     glfwGetCursorPos(win, &x, &y);
     self->m_mouseButtonCb(button, action, mods, x, y);
+}
+
+void Window::onCursorPosition(GLFWwindow* win, double x, double y) {
+    Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
+    if (self && self->m_cursorPositionCb) self->m_cursorPositionCb(x, y);
+}
+
+void Window::onCursorEnter(GLFWwindow* win, int entered) {
+    Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
+    if (self && self->m_cursorEnterCb) self->m_cursorEnterCb(entered == GLFW_TRUE);
 }
 
 void Window::onChar(GLFWwindow* win, unsigned int codepoint) {

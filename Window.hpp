@@ -43,6 +43,10 @@ public:
     using MouseButtonCallback =
         std::function<void(int button, int action, int mods, double x, double y)>;
     void setMouseButtonCallback(MouseButtonCallback cb);
+    using CursorPositionCallback = std::function<void(double x, double y)>;
+    void setCursorPositionCallback(CursorPositionCallback cb);
+    using CursorEnterCallback = std::function<void(bool entered)>;
+    void setCursorEnterCallback(CursorEnterCallback cb);
 
     // Printable Unicode input and editing keys.
     using CharCallback = std::function<void(unsigned int codepoint)>;
@@ -54,6 +58,8 @@ public:
 private:
     static void onFramebufferResize(GLFWwindow* win, int w, int h);
     static void onMouseButton(GLFWwindow* win, int button, int action, int mods);
+    static void onCursorPosition(GLFWwindow* win, double x, double y);
+    static void onCursorEnter(GLFWwindow* win, int entered);
     static void onChar(GLFWwindow* win, unsigned int codepoint);
     static void onKey(GLFWwindow* win, int key, int scancode,
                       int action, int mods);
@@ -64,6 +70,8 @@ private:
     bool m_resized = false;
     ResizeCallback m_resizeCb;
     MouseButtonCallback m_mouseButtonCb;
+    CursorPositionCallback m_cursorPositionCb;
+    CursorEnterCallback m_cursorEnterCb;
     CharCallback m_charCb;
     KeyCallback m_keyCb;
 };

@@ -1,0 +1,47 @@
+#include "Menu.hpp"
+#include "Renderer.hpp"
+#include "TextBox.hpp"
+
+#include <cassert>
+
+int main() {
+    Renderer renderer;
+    Menu menu(10.0f, 10.0f, 120.0f, 30.0f);
+    int calls = 0;
+    menu.addItem("Options");
+    renderer.addMenu(&menu);
+
+    Rectangle overlay(10.0f, 10.0f, 120.0f, 30.0f, {1, 1, 1, 1});
+    renderer.addRectangle(&overlay);
+    Menu* submenu = menu.createSubmenu(0);
+    assert(submenu);
+    submenu->addItem("Choose", [&calls] { ++calls; });
+    renderer.dispatchMouseMove(20.0, 20.0);
+    assert(!submenu->items()[0].background.visible);
+    renderer.removeRectangle(&overlay);
+    renderer.dispatchMouseMove(20.0, 20.0);
+    assert(submenu->items()[0].background.visible);
+    renderer.dispatchMouseMove(150.0, 50.0);
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 150.0, 50.0);
+    assert(calls == 1);
+    renderer.dispatchMouseLeave();
+    assert(submenu->items()[0].background.visible);
+    renderer.dispatchKey(GLFW_KEY_LEFT, 0, GLFW_PRESS, 0);
+    assert(!submenu->items()[0].background.visible);
+
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 125.0, 20.0);
+    renderer.dispatchKey(GLFW_KEY_DOWN, 0, GLFW_PRESS, 0);
+    renderer.dispatchKey(GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
+    assert(calls == 2);
+
+    TextBox textBox(400.0f, 10.0f, 100.0f, 30.0f);
+    renderer.addTextBox(&textBox);
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 405.0, 15.0);
+    renderer.dispatchKey(GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
+    assert(calls == 2);
+
+    menu.removeSubmenu(0);
+    renderer.dispatchMouseMove(20.0, 20.0);
+    renderer.removeMenu(&menu);
+    renderer.removeTextBox(&textBox);
+}

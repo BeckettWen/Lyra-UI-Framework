@@ -52,6 +52,77 @@ int main() {
     assert(menu.items()[0].background.x == 100.0f);
     assert(menu.items()[0].label.x == 110.0f);
 
+    Menu navigation(0.0f, 0.0f, 160.0f, 40.0f);
+    navigation.backgroundColor = {0.1f, 0.2f, 0.3f, 0.8f};
+    navigation.addItem("Disabled");
+    navigation.setItemEnabled(0, false);
+    navigation.addItem("More");
+    navigation.addItem("Action", [&clicks]() { ++clicks; });
+    Menu* submenu = navigation.createSubmenu(1);
+    assert(submenu);
+    submenu->addItem("Child", [&clicks]() { clicks += 10; });
+    assert(!submenu->items()[0].background.visible);
+
+    assert(navigation.handlePointerMove(20.0, 60.0));
+    const auto hoverColor = navigation.items()[1].background.color;
+    assert(hoverColor[0] > navigation.backgroundColor[0]);
+    assert(hoverColor[3] == navigation.backgroundColor[3]);
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.handlePointerMove(180.0, 100.0));
+    assert(submenu->items()[0].background.visible);
+    navigation.clearHover();
+    assert(!submenu->items()[0].background.visible);
+    assert(navigation.items()[1].background.color == navigation.backgroundColor);
+
+    navigation.setFocused(true);
+    assert(navigation.handleKey(Menu::Key::Down));
+    assert(navigation.handleKey(Menu::Key::Right));
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.handleKey(Menu::Key::Activate));
+    assert(clicks == 11);
+    assert(navigation.handleKey(Menu::Key::Left));
+    assert(!submenu->items()[0].background.visible);
+
+    navigation.handlePointerMove(20.0, 60.0);
+    assert(navigation.handlePointerPress(155.0, 60.0));
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.handleKey(Menu::Key::Left));
+    navigation.handlePointerMove(20.0, 60.0);
+    assert(!submenu->items()[0].background.visible);
+    navigation.handlePointerMove(20.0, 100.0);
+    navigation.handlePointerMove(20.0, 60.0);
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.handlePointerPress(155.0, 60.0));
+    navigation.clearHover();
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.handlePointerPress(170.0, 50.0));
+    assert(!submenu->items()[0].background.visible);
+
+    navigation.handlePointerMove(20.0, 60.0);
+    assert(navigation.handlePointerPress(180.0, 100.0));
+    assert(clicks == 21);
+    navigation.clearHover();
+    assert(submenu->items()[0].background.visible);
+    assert(navigation.removeSubmenu(1));
+    assert(!navigation.items()[1].submenu);
+
+    Menu nested(0.0f, 0.0f, 100.0f, 30.0f);
+    nested.addItem("First");
+    Menu* child = nested.createSubmenu(0);
+    child->addItem("Second");
+    Menu* grandchild = child->createSubmenu(0);
+    grandchild->addItem("Third");
+    nested.setFocused(true);
+    assert(nested.handleKey(Menu::Key::Down));
+    assert(nested.handleKey(Menu::Key::Right));
+    assert(nested.handleKey(Menu::Key::Right));
+    assert(grandchild->items()[0].background.visible);
+    assert(nested.handleKey(Menu::Key::Left));
+    assert(!grandchild->items()[0].background.visible);
+    assert(child->items()[0].background.visible);
+    assert(nested.handleKey(Menu::Key::Left));
+    assert(!child->items()[0].background.visible);
+
     std::cout << "Menu item layout and callbacks passed\n";
     return 0;
 }
