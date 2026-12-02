@@ -74,6 +74,24 @@ int main() {
     assert(!submenu->items()[0].background.visible);
     assert(navigation.items()[1].background.color == navigation.backgroundColor);
 
+    const MenuColorPalette palette{
+        .background = {0.10f, 0.20f, 0.30f, 0.90f},
+        .hover = {0.30f, 0.30f, 0.40f, 0.90f},
+        .selected = {0.40f, 0.40f, 0.50f, 0.95f},
+        .disabled = {0.05f, 0.06f, 0.07f, 0.80f},
+        .separator = {0.01f, 0.02f, 0.03f, 1.0f},
+        .text = {0.90f, 0.95f, 1.0f, 1.0f},
+        .disabledText = {0.35f, 0.40f, 0.45f, 1.0f},
+    };
+    navigation.setColorPalette(palette);
+    assert(navigation.items()[0].background.color == palette.disabled);
+    assert(navigation.items()[0].label.color == palette.disabledText);
+    assert(navigation.items()[1].background.color == palette.background);
+    assert(submenu->colorPalette().background == palette.background);
+    navigation.handlePointerMove(20.0, 60.0);
+    assert(navigation.items()[1].background.color == palette.hover);
+    navigation.clearHover();
+
     navigation.setFocused(true);
     assert(navigation.handleKey(Menu::Key::Down));
     assert(navigation.handleKey(Menu::Key::Right));

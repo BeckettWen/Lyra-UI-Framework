@@ -82,10 +82,25 @@ Menu* Menu::createSubmenu(std::size_t index) {
     if (!item.submenu) {
         item.submenu = std::make_unique<Menu>(x + width, y, width, rowHeight);
         item.submenu->m_parent = this;
+        item.submenu->setColorPalette(m_palette);
         markChanged();
         updateVisualGeometry();
     }
     return item.submenu.get();
+}
+
+void Menu::setColorPalette(const MenuColorPalette& palette,
+                           bool propagateToSubmenus) {
+    m_palette = palette;
+    backgroundColor = palette.background;
+    textColor = palette.text;
+    if (propagateToSubmenus) {
+        for (Item& item : m_items)
+            if (item.submenu)
+                item.submenu->setColorPalette(palette, true);
+    }
+    updateVisualGeometry();
+    markChanged();
 }
 
 bool Menu::removeSubmenu(std::size_t index) {
@@ -163,13 +178,26 @@ void Menu::refresh() {
 }
 
 void Menu::updateVisualGeometry() {
+    if (backgroundColor != m_palette.background) {
+        m_palette.background = backgroundColor;
+        const float mix = std::isfinite(hoverGrayMix)
+            ? std::clamp(hoverGrayMix, 0.0f, 1.0f) : 0.0f;
+        m_palette.hover = backgroundColor;
+        for (std::size_t channel = 0; channel < 3; ++channel)
+            m_palette.hover[channel] +=
+                (0.5f - m_palette.hover[channel]) * mix;
+        m_palette.selected = m_palette.hover;
+    }
+    if (textColor != m_palette.text)
+        m_palette.text = textColor;
+
     const bool shown = displayed();
     if (m_parent) {
-        m_backButton = Rectangle(x, y, width, rowHeight, backgroundColor);
+        m_backButton = Rectangle(x, y, width, rowHeight, m_palette.background);
         m_backButton.visible = shown;
         m_backButton.enabled = shown && enabled;
         m_backLabel = TextLabel{"< Back", x + textPadding,
-            y + rowHeight * 0.67f, textScale, textColor, shown};
+            y + rowHeight * 0.67f, textScale, m_palette.text, shown};
     }
     for (std::size_t index = 0; index < m_items.size(); ++index) {
         Item& item = m_items[index];
@@ -181,14 +209,10 @@ void Menu::updateVisualGeometry() {
         item.background.y = itemY;
         item.background.width = width;
         item.background.height = rowHeight;
-        item.background.color = backgroundColor;
-        if (item.enabled && (m_hovered == index || (m_focused && m_selected == index))) {
-            const float mix = std::isfinite(hoverGrayMix)
-                ? std::clamp(hoverGrayMix, 0.0f, 1.0f) : 0.0f;
-            for (std::size_t channel = 0; channel < 3; ++channel)
-                item.background.color[channel] +=
-                    (0.5f - item.background.color[channel]) * mix;
-        }
+        item.background.color = !item.enabled
+            ? m_palette.disabled
+            : (m_focused && m_selected == index ? m_palette.selected :
+               m_hovered == index ? m_palette.hover : m_palette.background);
         item.background.enabled = enabled && item.enabled && item.visible;
         item.background.visible = shown && item.visible;
         item.background.textureLayer = -1;
@@ -196,7 +220,7 @@ void Menu::updateVisualGeometry() {
         item.spacingBelow.y = itemY + rowHeight;
         item.spacingBelow.width = width;
         item.spacingBelow.height = lineSpacing;
-        item.spacingBelow.color = backgroundColor;
+        item.spacingBelow.color = m_palette.separator;
         item.spacingBelow.enabled = false;
         item.spacingBelow.visible =
             shown && item.visible && lineSpacing > 0.0f;
@@ -205,12 +229,13 @@ void Menu::updateVisualGeometry() {
         item.label.x = x + textPadding;
         item.label.baselineY = itemY + rowHeight * 0.67f;
         item.label.scale = textScale;
-        item.label.color = textColor;
+        item.label.color = item.enabled ? m_palette.text : m_palette.disabledText;
         item.label.visible = shown && item.visible;
         item.submenuIndicator.x = x + width - textPadding - 12.0f;
         item.submenuIndicator.baselineY = itemY + rowHeight * 0.67f;
         item.submenuIndicator.scale = textScale;
-        item.submenuIndicator.color = textColor;
+        item.submenuIndicator.color =
+            item.enabled ? m_palette.text : m_palette.disabledText;
         item.submenuIndicator.visible = shown && item.visible && item.submenu != nullptr;
         if (item.submenu) {
             item.submenu->x = x + width;

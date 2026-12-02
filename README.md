@@ -149,6 +149,9 @@ window.setKeyCallback([&renderer](int key, int scancode,
 
 ### Menu (Phase 8)
 - `Menu` creates a scalable vertical list of text-only menu items.
+- `MenuColorPalette` controls the menu independently from the window's
+  background, including normal, hover, selected, disabled, separator, text, and
+  disabled-text colors. `setColorPalette()` propagates the palette to submenus.
 - Each item has a full-row rectangle and an independent `onClick` callback.
 - Items support dynamic add, remove, text, callback, enable, and visibility updates.
 - `setLineSpacing(float)` adjusts vertical gaps between rows. Each gap is
@@ -175,6 +178,18 @@ window.setCursorPositionCallback(
     [&renderer](double x, double y) { renderer.dispatchMouseMove(x, y); });
 window.setCursorEnterCallback(
     [&renderer](bool entered) { if (!entered) renderer.dispatchMouseLeave(); });
+```
+
+```cpp
+menu.setColorPalette({
+    .background = {0.08f, 0.18f, 0.28f, 0.96f},
+    .hover = {0.18f, 0.27f, 0.36f, 0.96f},
+    .selected = {0.24f, 0.34f, 0.45f, 1.0f},
+    .disabled = {0.07f, 0.12f, 0.18f, 0.90f},
+    .separator = {0.04f, 0.09f, 0.14f, 1.0f},
+    .text = {0.94f, 0.97f, 1.0f, 1.0f},
+    .disabledText = {0.48f, 0.56f, 0.64f, 1.0f},
+});
 ```
 
 ### Menu animation (Phase 9)

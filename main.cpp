@@ -105,6 +105,15 @@ int main(int argc, char** argv) {
         });
 
     Menu demoMenu(315.0f, 180.0f, 170.0f, 42.0f);
+    demoMenu.setColorPalette({
+        .background = {0.08f, 0.18f, 0.28f, 0.96f},
+        .hover = {0.18f, 0.27f, 0.36f, 0.96f},
+        .selected = {0.24f, 0.34f, 0.45f, 1.0f},
+        .disabled = {0.07f, 0.12f, 0.18f, 0.90f},
+        .separator = {0.04f, 0.09f, 0.14f, 1.0f},
+        .text = {0.94f, 0.97f, 1.0f, 1.0f},
+        .disabledText = {0.48f, 0.56f, 0.64f, 1.0f},
+    });
     demoMenu.setLineSpacing(4.0f);
     demoMenu.addItem("New", []() {
         std::cout << "menu: New\n";

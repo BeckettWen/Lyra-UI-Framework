@@ -17,6 +17,16 @@
 // A vertical menu whose items are individually clickable text rows.
 // Menu owns the visual Rectangle/TextLabel parts and layout; callers own the
 // Menu and keep it alive while it is registered with a Renderer.
+struct MenuColorPalette {
+    std::array<float, 4> background = {0.18f, 0.22f, 0.28f, 1.0f};
+    std::array<float, 4> hover = {0.24f, 0.27f, 0.32f, 1.0f};
+    std::array<float, 4> selected = {0.28f, 0.32f, 0.39f, 1.0f};
+    std::array<float, 4> disabled = {0.14f, 0.16f, 0.20f, 1.0f};
+    std::array<float, 4> separator = {0.12f, 0.15f, 0.19f, 1.0f};
+    std::array<float, 4> text = {1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, 4> disabledText = {0.55f, 0.58f, 0.62f, 1.0f};
+};
+
 class Menu {
 public:
     struct Item {
@@ -55,6 +65,8 @@ public:
                          std::function<void()> onClick);
     bool setItemEnabled(std::size_t index, bool enabled);
     bool setItemVisible(std::size_t index, bool visible);
+    void setColorPalette(const MenuColorPalette& palette, bool propagateToSubmenus = true);
+    const MenuColorPalette& colorPalette() const { return m_palette; }
     Menu* createSubmenu(std::size_t index);
     bool removeSubmenu(std::size_t index);
     void setLineSpacing(float spacing);
@@ -105,6 +117,7 @@ private:
     std::deque<Item> m_items;
     std::uint64_t m_revision = 1;
     std::optional<Animation> m_positionAnimation;
+    MenuColorPalette m_palette;
     Menu* m_parent = nullptr;
     std::optional<std::size_t> m_openSubmenu;
     std::optional<std::size_t> m_hovered;
