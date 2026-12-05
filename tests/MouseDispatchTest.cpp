@@ -1,5 +1,5 @@
-#include "Rectangle.hpp"
-#include "VulkanRenderer.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/renderers/VulkanRenderer.hpp"
 
 #include <cassert>
 #include <iostream>

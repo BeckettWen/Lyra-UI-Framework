@@ -1,4 +1,4 @@
-#include "Animation.hpp"
+#include "lyra/core/Animation.hpp"
 
 #include <algorithm>
 #include <cmath>

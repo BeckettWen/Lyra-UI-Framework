@@ -1,4 +1,4 @@
-#include "TextBox.hpp"
+#include "lyra/components/TextBox.hpp"
 
 #include <algorithm>
 

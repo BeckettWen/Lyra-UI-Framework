@@ -3,8 +3,8 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
-#include "Text.hpp"
-#include "Texture.hpp"
+#include "lyra/components/Text.hpp"
+#include "lyra/core/Texture.hpp"
 
 #include <array>
 #include <chrono>

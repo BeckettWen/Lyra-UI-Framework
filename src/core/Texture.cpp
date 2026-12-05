@@ -1,4 +1,4 @@
-#include "Texture.hpp"
+#include "lyra/core/Texture.hpp"
 #include <fstream>
 #include <iostream>
 #include <limits>

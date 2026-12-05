@@ -9,15 +9,15 @@
 // Run (from project root, so Shaders/ and Assets/ are found):
 //   ./run.sh
 
-#include "Window.hpp"
-#include "Version.hpp"
-#include "Renderer.hpp"
-#include "Rectangle.hpp"
-#include "Texture.hpp"
-#include "Text.hpp"
-#include "TextBox.hpp"
-#include "View.hpp"
-#include "Menu.hpp"
+#include "lyra/core/Window.hpp"
+#include "lyra/core/Version.hpp"
+#include "lyra/core/Renderer.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/core/Texture.hpp"
+#include "lyra/components/Text.hpp"
+#include "lyra/components/TextBox.hpp"
+#include "lyra/core/View.hpp"
+#include "lyra/components/Menu.hpp"
 
 #include <iostream>
 #include <memory>

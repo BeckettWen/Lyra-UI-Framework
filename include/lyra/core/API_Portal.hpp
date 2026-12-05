@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Version.hpp"
+#include "lyra/core/Version.hpp"
 
 // X-19 (Lyra) public API portal — platform-selected Metal or Vulkan backend.
 //
@@ -14,13 +14,12 @@
 //                     FreeType glyph texture array; optional backdrop blur
 //   - Menu          : scalable vertical text-row menu with click callbacks
 //
-// Include the implementation headers directly. This header is kept as the
-// project's API entry point for compatibility with the original layout.
+// Include this umbrella header for the framework's public API.
 
-#include "Window.hpp"
-#include "Rectangle.hpp"
-#include "Text.hpp"
-#include "View.hpp"
-#include "Renderer.hpp"
-#include "TextBox.hpp"
-#include "Menu.hpp"
+#include "lyra/core/Window.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/components/Text.hpp"
+#include "lyra/core/View.hpp"
+#include "lyra/core/Renderer.hpp"
+#include "lyra/components/TextBox.hpp"
+#include "lyra/components/Menu.hpp"

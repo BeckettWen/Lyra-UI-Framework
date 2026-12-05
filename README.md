@@ -203,52 +203,43 @@ menu.setColorPalette({
 ## Repository layout
 
 ```
-Shaders/
-  textured.vert        # GLSL vertex shader source (Phase 2)
-  textured.frag        # GLSL fragment shader source (Phase 2)
-  textured.vert.spv    # compiled SPIR-V
-  textured.frag.spv
-  text.vert / text.frag           # dedicated glyph-array shaders
-  text.vert.spv / text.frag.spv
-  backdrop_blur.vert/.frag        # optional fullscreen Gaussian blur shaders
-  backdrop_blur.*.spv             # generated in the active build's Shaders/
-  triangle.vert / .frag / .spv   # Phase 1 shaders (retained, unused)
-Assets/
-  checkerboard.ppm     # test texture asset (64x64 RGB PPM P6)
-  gradient.ppm         # test texture asset (64x64 RGB PPM P6)
-Texture.hpp / Texture.cpp      # shared PPM loader; Vulkan-side texture manager
-Text.hpp / Text.cpp            # FreeType glyph rasterizer + TextLabel API
-Animation.hpp / Animation.cpp  # linear and cubic Bezier position animation
-Version.hpp                    # required canonical project/version metadata
-Window.hpp / Window.cpp        # GLFW native window, input and resize events
-Rectangle.hpp / Rectangle.cpp  # rectangle widget + UVs + textureLayer + click
-View.hpp / View.cpp            # horizontal/vertical view containers and layout
-ViewLayout.swift               # macOS Swift view-space and layout engine
-TextBox.hpp / TextBox.cpp      # text-entry outline, focus, and live value
-VulkanRenderer.hpp / VulkanRenderer.cpp  # Vulkan device/swapchain/pipeline/descriptors/batching
-MetalRenderer.hpp/.mm          # Objective-C++ Lyra API adapter and Cocoa bridge
-MetalRenderer.swift            # Swift Metal renderer and GPU command encoding
-Shaders/Lyra.metal             # Metal vertex/fragment shaders, compiled at build time
-Renderer.hpp                   # platform-selected renderer entry point
-API_Portal.hpp                 # public API entry point
-main.cpp                       # demo: textures, text, animation, and click callbacks
-CMakeLists.txt                 # Metal/Swift on macOS; Vulkan elsewhere
-README.md                      # this file
-tests/TextAtlasTest.cpp        # CPU-side glyph atlas smoke test
-tests/AnimationTest.cpp        # preset and repeat-count tests
-tests/MouseDispatchTest.cpp    # topmost click dispatch test
-tests/ViewLayoutTest.cpp       # view overlap, layout, and component management
-tests/TextBoxTest.cpp          # text-box value, focus, and outline smoke test
+include/lyra/
+  core/                         # framework engine and public API
+    Animation.hpp               # linear and cubic Bezier position animation
+    Window.hpp                  # GLFW native window, input and resize events
+    Texture.hpp                 # shared PPM loader; Vulkan-side texture manager
+    View.hpp                    # horizontal/vertical view containers and layout
+    Renderer.hpp                # platform-selected renderer entry point
+    Version.hpp                 # canonical project/version metadata
+    API_Portal.hpp              # public API entry point
+  components/                   # standard, user-facing UI components
+    Rectangle.hpp               # rectangle widget, UVs, textures, and click
+    Text.hpp                    # FreeType glyph rasterizer + TextLabel API
+    TextBox.hpp                 # text-entry outline, focus, and live value
+    Menu.hpp                    # scalable vertical text-row menu
+  renderers/                    # platform backend interfaces
+    MetalRenderer.hpp
+    VulkanRenderer.hpp
+src/
+  core/                         # engine implementation and Swift layout engine
+  components/                   # Rectangle, Text, TextBox, and Menu implementations
+  renderers/                    # Metal (ObjC++/Swift) and Vulkan implementations
+app/main.cpp                    # demo application
+Shaders/                        # GLSL and Metal shader sources
+Assets/                         # sample PPM textures
+tests/                          # component, engine, and renderer tests
+CMakeLists.txt                  # Metal/Swift on macOS; Vulkan elsewhere
+README.md                       # this file
 ```
 
 ## Version metadata
 
-`Version.hpp` is the single source of truth for the project name, semantic
+`include/lyra/core/Version.hpp` is the single source of truth for the project name, semantic
 version, and codename. CMake reads its numeric version macros to configure the
 package version and fails configuration if the header or required macros are
 missing. The executable includes and uses the header for startup/window
 metadata; the Vulkan backend also uses it for Vulkan application metadata.
-Update the macros in `Version.hpp` to change the version; do not duplicate the
+Update the macros in `include/lyra/core/Version.hpp` to change the version; do not duplicate the
 version number in CMake or application source.
 
 Legacy OpenGL sources under `Dependencies/` and `OptionalLibs/` remain on disk
@@ -389,7 +380,7 @@ nothing. The animated blue rectangle uses the repeating Bezier preset.
 
 Create a label with its text, logical-pixel origin/baseline, scale, and RGBA
 color, then register it with `Renderer::addText()`. Keep registered
-labels alive while the renderer uses them. The demo shows the API in `main.cpp`.
+labels alive while the renderer uses them. The demo shows the API in `app/main.cpp`.
 
 The default `/System/Library/Fonts/SFNS.ttf` (SF Pro) is rasterized by FreeType
 at 48 pixels, selecting Regular first and SemiBold as a fallback. Printable

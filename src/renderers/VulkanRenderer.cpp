@@ -1,9 +1,9 @@
-#include "VulkanRenderer.hpp"
-#include "Texture.hpp"
-#include "Rectangle.hpp"
-#include "TextBox.hpp"
-#include "Menu.hpp"
-#include "Version.hpp"
+#include "lyra/renderers/VulkanRenderer.hpp"
+#include "lyra/core/Texture.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/components/TextBox.hpp"
+#include "lyra/components/Menu.hpp"
+#include "lyra/core/Version.hpp"
 
 #include <cstring>
 #include <iostream>

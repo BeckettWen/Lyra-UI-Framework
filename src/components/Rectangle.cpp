@@ -1,4 +1,4 @@
-#include "Rectangle.hpp"
+#include "lyra/components/Rectangle.hpp"
 
 Rectangle::Rectangle(float x, float y, float w, float h,
                      std::array<float, 4> color)

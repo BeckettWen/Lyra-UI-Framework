@@ -1,8 +1,8 @@
 #pragma once
 
-#include "Rectangle.hpp"
-#include "Text.hpp"
-#include "Animation.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/components/Text.hpp"
+#include "lyra/core/Animation.hpp"
 
 #include <cstddef>
 #include <cstdint>

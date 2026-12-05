@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Animation.hpp"
+#include "lyra/core/Animation.hpp"
 
 #include <array>
 #include <functional>

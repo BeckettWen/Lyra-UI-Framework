@@ -1,6 +1,6 @@
-#include "Menu.hpp"
-#include "Renderer.hpp"
-#include "TextBox.hpp"
+#include "lyra/components/Menu.hpp"
+#include "lyra/core/Renderer.hpp"
+#include "lyra/components/TextBox.hpp"
 
 #include <cassert>
 

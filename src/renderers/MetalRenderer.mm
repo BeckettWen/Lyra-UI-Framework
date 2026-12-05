@@ -2,10 +2,10 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
-#include "MetalRenderer.hpp"
-#include "Menu.hpp"
-#include "Rectangle.hpp"
-#include "TextBox.hpp"
+#include "lyra/renderers/MetalRenderer.hpp"
+#include "lyra/components/Menu.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/components/TextBox.hpp"
 
 #include <algorithm>
 #include <cmath>

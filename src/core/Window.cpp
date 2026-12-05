@@ -1,4 +1,4 @@
-#include "Window.hpp"
+#include "lyra/core/Window.hpp"
 #include <iostream>
 
 Window::Window() = default;

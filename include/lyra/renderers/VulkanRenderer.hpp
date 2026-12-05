@@ -15,8 +15,8 @@
 class Rectangle;
 class TextBox;
 class TextureManager;
-#include "Texture.hpp"
-#include "Text.hpp"
+#include "lyra/core/Texture.hpp"
+#include "lyra/components/Text.hpp"
 
 // Vulkan-backed renderer for X-19 (Lyra / Cloudsdale), Phase 2.
 //

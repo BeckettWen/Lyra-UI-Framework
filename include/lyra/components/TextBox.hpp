@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Rectangle.hpp"
-#include "Text.hpp"
+#include "lyra/components/Rectangle.hpp"
+#include "lyra/components/Text.hpp"
 
 #include <array>
 #include <cstddef>

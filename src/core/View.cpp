@@ -1,4 +1,4 @@
-#include "View.hpp"
+#include "lyra/core/View.hpp"
 
 #include <algorithm>
 #include <cmath>

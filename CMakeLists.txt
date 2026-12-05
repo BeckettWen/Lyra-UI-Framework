@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.15)
 
-# Version.hpp is the single source of truth for package metadata and runtime
-# version reporting. Fail during configure if it is missing/incomplete.
-set(LYRA_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/Version.hpp")
+# The core Version.hpp header is the single source of truth for package
+# metadata and runtime version reporting. Fail during configure if incomplete.
+set(LYRA_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/lyra/core/Version.hpp")
 if(NOT EXISTS "${LYRA_VERSION_HEADER}")
     message(FATAL_ERROR "Required version header is missing: ${LYRA_VERSION_HEADER}")
 endif()
@@ -96,34 +96,34 @@ endif()
 # Executable
 # ---------------------------------------------------------------------------
 set(LYRA_COMMON_SOURCES
-    Version.hpp
-    main.cpp
-    API_Portal.hpp
-    Window.hpp
-    Window.cpp
-    Animation.hpp
-    Animation.cpp
-    Rectangle.hpp
-    Rectangle.cpp
-    View.hpp
-    View.cpp
-    Text.hpp
-    Text.cpp
-    TextBox.hpp
-    TextBox.cpp
-    Menu.hpp
-    Menu.cpp
-    Texture.hpp
-    Texture.cpp
+    include/lyra/core/Version.hpp
+    app/main.cpp
+    include/lyra/core/API_Portal.hpp
+    include/lyra/core/Window.hpp
+    src/core/Window.cpp
+    include/lyra/core/Animation.hpp
+    src/core/Animation.cpp
+    include/lyra/components/Rectangle.hpp
+    src/components/Rectangle.cpp
+    include/lyra/core/View.hpp
+    src/core/View.cpp
+    include/lyra/components/Text.hpp
+    src/components/Text.cpp
+    include/lyra/components/TextBox.hpp
+    src/components/TextBox.cpp
+    include/lyra/components/Menu.hpp
+    src/components/Menu.cpp
+    include/lyra/core/Texture.hpp
+    src/core/Texture.cpp
 )
 
 if(LYRA_USE_METAL)
     add_executable(x19 ${LYRA_COMMON_SOURCES}
-        Renderer.hpp
-        MetalRenderer.hpp
-        MetalRenderer.mm
-        MetalRenderer.swift
-        ViewLayout.swift)
+        include/lyra/core/Renderer.hpp
+        include/lyra/renderers/MetalRenderer.hpp
+        src/renderers/MetalRenderer.mm
+        src/renderers/MetalRenderer.swift
+        src/core/ViewLayout.swift)
     add_dependencies(x19 lyra_metal_shaders)
     target_compile_definitions(x19 PRIVATE
         LYRA_USE_METAL=1
@@ -135,8 +135,8 @@ if(LYRA_USE_METAL)
         "-framework QuartzCore")
 else()
     add_executable(x19 ${LYRA_COMMON_SOURCES}
-        VulkanRenderer.hpp
-        VulkanRenderer.cpp)
+        include/lyra/renderers/VulkanRenderer.hpp
+        src/renderers/VulkanRenderer.cpp)
     target_compile_definitions(x19 PRIVATE LYRA_USE_VULKAN=1)
     target_link_libraries(x19 PRIVATE Vulkan::Vulkan glfw Freetype::Freetype)
 endif()
@@ -179,7 +179,7 @@ elseif(NOT LYRA_USE_METAL)
     set(LYRA_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Shaders")
 endif()
 
-target_include_directories(x19 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(x19 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 if(NOT LYRA_USE_METAL)
     target_compile_definitions(x19 PRIVATE
@@ -201,11 +201,11 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 include(CTest)
 if(BUILD_TESTING)
     add_executable(text_atlas_test
-        Version.hpp
-        Text.cpp
+        include/lyra/core/Version.hpp
+        src/components/Text.cpp
         tests/TextAtlasTest.cpp
     )
-    target_include_directories(text_atlas_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(text_atlas_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(text_atlas_test PRIVATE Freetype::Freetype)
     target_compile_definitions(text_atlas_test PRIVATE
         TEST_FONT_PATH="${LYRA_FONT_FILE}"
@@ -214,15 +214,15 @@ if(BUILD_TESTING)
 
     if(NOT APPLE)
         add_executable(mouse_dispatch_test
-            Version.hpp
-            Animation.cpp
-            VulkanRenderer.cpp
-            Texture.cpp
-            Text.cpp
-            Rectangle.cpp
+            include/lyra/core/Version.hpp
+            src/core/Animation.cpp
+            src/renderers/VulkanRenderer.cpp
+            src/core/Texture.cpp
+            src/components/Text.cpp
+            src/components/Rectangle.cpp
             tests/MouseDispatchTest.cpp
         )
-        target_include_directories(mouse_dispatch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_include_directories(mouse_dispatch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_compile_definitions(mouse_dispatch_test PRIVATE LYRA_USE_VULKAN=1)
         target_link_libraries(mouse_dispatch_test PRIVATE
             Vulkan::Vulkan glfw Freetype::Freetype)
@@ -230,67 +230,69 @@ if(BUILD_TESTING)
     endif()
 
     add_executable(animation_test
-        Version.hpp
-        Animation.cpp
+        include/lyra/core/Version.hpp
+        src/core/Animation.cpp
         tests/AnimationTest.cpp
     )
-    target_include_directories(animation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(animation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME animation_presets COMMAND animation_test)
 
     add_executable(textbox_test
-        Rectangle.cpp
-        TextBox.cpp
-        TextBox.hpp
-        Animation.cpp
+        src/components/Rectangle.cpp
+        src/components/TextBox.cpp
+        include/lyra/components/TextBox.hpp
+        src/core/Animation.cpp
         tests/TextBoxTest.cpp
     )
-    target_include_directories(textbox_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(textbox_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME textbox COMMAND textbox_test)
 
     add_executable(menu_test
-        Menu.cpp
-        Menu.hpp
-        Rectangle.cpp
-        Text.cpp
-        Animation.cpp
+        src/components/Menu.cpp
+        include/lyra/components/Menu.hpp
+        src/components/Rectangle.cpp
+        src/components/Text.cpp
+        src/core/Animation.cpp
         tests/MenuTest.cpp
     )
-    target_include_directories(menu_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(menu_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(menu_test PRIVATE Freetype::Freetype)
     add_test(NAME menu COMMAND menu_test)
 
     add_executable(menu_input_test
-        Animation.cpp
-        Menu.cpp
-        Rectangle.cpp
-        Text.cpp
-        TextBox.cpp
-        Texture.cpp
+        src/core/Animation.cpp
+        src/components/Menu.cpp
+        src/components/Rectangle.cpp
+        src/components/Text.cpp
+        src/components/TextBox.cpp
+        src/core/Texture.cpp
         tests/MenuInputTest.cpp
     )
-    target_include_directories(menu_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(menu_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(menu_input_test PRIVATE glfw Freetype::Freetype)
     if(APPLE)
-        target_sources(menu_input_test PRIVATE MetalRenderer.mm MetalRenderer.swift)
+        target_sources(menu_input_test PRIVATE
+            src/renderers/MetalRenderer.mm
+            src/renderers/MetalRenderer.swift)
         target_compile_definitions(menu_input_test PRIVATE LYRA_USE_METAL=1)
         target_link_libraries(menu_input_test PRIVATE
             "-framework AppKit" "-framework Metal" "-framework QuartzCore")
     else()
-        target_sources(menu_input_test PRIVATE VulkanRenderer.cpp)
+        target_sources(menu_input_test PRIVATE src/renderers/VulkanRenderer.cpp)
         target_compile_definitions(menu_input_test PRIVATE LYRA_USE_VULKAN=1)
         target_link_libraries(menu_input_test PRIVATE Vulkan::Vulkan)
     endif()
     add_test(NAME menu_input COMMAND menu_input_test)
 
     add_executable(view_layout_test
-        Animation.cpp
-        Rectangle.cpp
-        View.cpp
+        src/core/Animation.cpp
+        src/components/Rectangle.cpp
+        src/core/View.cpp
         tests/ViewLayoutTest.cpp
     )
-    target_include_directories(view_layout_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(view_layout_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     if(APPLE)
-        target_sources(view_layout_test PRIVATE ViewLayout.swift)
+        target_sources(view_layout_test PRIVATE src/core/ViewLayout.swift)
         target_compile_definitions(view_layout_test PRIVATE LYRA_USE_METAL=1)
     endif()
     add_test(NAME view_layout COMMAND view_layout_test)

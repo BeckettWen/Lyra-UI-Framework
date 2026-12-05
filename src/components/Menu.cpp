@@ -1,4 +1,4 @@
-#include "Menu.hpp"
+#include "lyra/components/Menu.hpp"
 
 #include <algorithm>
 #include <cmath>

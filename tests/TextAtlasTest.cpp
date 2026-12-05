@@ -1,4 +1,4 @@
-#include "Text.hpp"
+#include "lyra/components/Text.hpp"
 
 #include <cassert>
 #include <iostream>
