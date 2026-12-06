@@ -29,6 +29,8 @@ public:
     void resetResizeFlag() { m_resized = false; }
 
     void pollEvents();
+    void waitEvents();
+    void waitEventsTimeout(double timeoutSeconds);
     bool shouldClose() const;
 
     // Cursor position in screen/logical coordinates (top-left origin).
@@ -54,6 +56,8 @@ public:
     using KeyCallback =
         std::function<void(int key, int scancode, int action, int mods)>;
     void setKeyCallback(KeyCallback cb);
+    using RefreshCallback = std::function<void()>;
+    void setRefreshCallback(RefreshCallback cb);
 
 private:
     static void onFramebufferResize(GLFWwindow* win, int w, int h);
@@ -63,6 +67,7 @@ private:
     static void onChar(GLFWwindow* win, unsigned int codepoint);
     static void onKey(GLFWwindow* win, int key, int scancode,
                       int action, int mods);
+    static void onRefresh(GLFWwindow* win);
 
     GLFWwindow* m_window = nullptr;
     int m_width = 0, m_height = 0;
@@ -74,4 +79,5 @@ private:
     CursorEnterCallback m_cursorEnterCb;
     CharCallback m_charCb;
     KeyCallback m_keyCb;
+    RefreshCallback m_refreshCb;
 };

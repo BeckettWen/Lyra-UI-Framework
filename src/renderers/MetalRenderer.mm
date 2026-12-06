@@ -61,6 +61,9 @@ bool MetalRenderer::init(GLFWwindow* window, int fbWidth, int fbHeight,
     m_fbHeight = fbHeight;
     m_winWidth = winWidth;
     m_winHeight = winHeight;
+    m_needsRedraw = true;
+    m_cursorInside = false;
+    m_cursorModified = false;
 
     m_context = lyraMetalCreateForGLFW(
         window, fbWidth, fbHeight,
@@ -106,6 +109,7 @@ int MetalRenderer::addRectangle(Rectangle* rectangle) {
     if (!rectangle) return -1;
     m_rectangles.push_back(rectangle);
     m_rectangleBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_rectangles.size()) - 1;
 }
 
@@ -113,6 +117,7 @@ void MetalRenderer::removeRectangle(Rectangle* rectangle) {
     m_rectangles.erase(std::remove(m_rectangles.begin(), m_rectangles.end(), rectangle),
                        m_rectangles.end());
     m_rectangleBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
 }
 
 int MetalRenderer::addTexture(TextureRecord texture) {
@@ -145,6 +150,7 @@ int MetalRenderer::addTexture(TextureRecord texture) {
     }
     m_textures.push_back(std::move(texture));
     m_texturesUploaded = false;
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_textures.size()) - 1;
 }
 
@@ -152,6 +158,7 @@ bool MetalRenderer::uploadTextures() {
     if (!m_context) return false;
     if (m_textures.empty()) {
         m_texturesUploaded = true;
+        signal(RendererSignal::ContentChanged);
         return true;
     }
 
@@ -191,6 +198,7 @@ bool MetalRenderer::uploadTextures() {
         static_cast<int32_t>(m_textures.size())) != 0;
     m_texturesUploaded = uploaded;
     if (!uploaded) std::cerr << "Metal renderer: texture upload failed\n";
+    if (uploaded) signal(RendererSignal::ContentChanged);
     return uploaded;
 }
 
@@ -198,6 +206,7 @@ int MetalRenderer::addText(TextLabel* text) {
     if (!text) return -1;
     m_textLabels.push_back(text);
     m_textBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_textLabels.size()) - 1;
 }
 
@@ -205,6 +214,7 @@ void MetalRenderer::removeText(TextLabel* text) {
     m_textLabels.erase(std::remove(m_textLabels.begin(), m_textLabels.end(), text),
                        m_textLabels.end());
     m_textBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
 }
 
 int MetalRenderer::addTextBox(TextBox* textBox) {
@@ -214,6 +224,7 @@ int MetalRenderer::addTextBox(TextBox* textBox) {
     for (Rectangle& part : textBox->outline)
         addRectangle(&part);
     addText(&textBox->label);
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_textBoxes.size()) - 1;
 }
 
@@ -225,6 +236,7 @@ void MetalRenderer::removeTextBox(TextBox* textBox) {
     m_textBoxes.erase(
         std::remove(m_textBoxes.begin(), m_textBoxes.end(), textBox),
         m_textBoxes.end());
+    signal(RendererSignal::ContentChanged);
 }
 
 int MetalRenderer::addMenu(Menu* menu) {
@@ -238,6 +250,7 @@ int MetalRenderer::addMenu(Menu* menu) {
     for (Rectangle* rectangle : snapshot.rectangles) addRectangle(rectangle);
     for (TextLabel* label : snapshot.labels) addText(label);
     m_menuSnapshots.push_back(std::move(snapshot));
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_menus.size()) - 1;
 }
 
@@ -259,6 +272,7 @@ void MetalRenderer::removeMenu(Menu* menu) {
             removeText(label);
         m_menuSnapshots.erase(snapshot);
     }
+    signal(RendererSignal::ContentChanged);
 }
 
 void MetalRenderer::syncMenus() {
@@ -266,6 +280,7 @@ void MetalRenderer::syncMenus() {
         if (!snapshot.menu ||
             snapshot.revision == snapshot.menu->revision())
             continue;
+        m_needsRedraw = true;
         std::vector<Rectangle*> rectangles;
         std::vector<TextLabel*> labels;
         snapshot.menu->collectVisuals(rectangles, labels);
@@ -296,6 +311,7 @@ void MetalRenderer::dispatchChar(unsigned int codepoint) {
     for (TextBox* textBox : m_textBoxes) {
         if (textBox && textBox->focused()) {
             textBox->appendCodepoint(codepoint);
+            signal(RendererSignal::ContentChanged);
             return;
         }
     }
@@ -308,6 +324,7 @@ void MetalRenderer::dispatchKey(int key, int scancode, int action, int mods) {
     for (TextBox* textBox : m_textBoxes) {
         if (textBox && textBox->focused()) {
             if (key == GLFW_KEY_BACKSPACE) textBox->backspace();
+            signal(RendererSignal::ContentChanged);
             return;
         }
     }
@@ -320,19 +337,56 @@ void MetalRenderer::dispatchKey(int key, int scancode, int action, int mods) {
     case GLFW_KEY_ENTER:
     case GLFW_KEY_KP_ENTER: m_focusedMenu->handleKey(Menu::Key::Activate); break;
     }
+    signal(RendererSignal::ContentChanged);
 }
 
 void MetalRenderer::dispatchMouseMove(double cursorX, double cursorY) {
+    signal(RendererSignal::CursorMoved, cursorX, cursorY);
+    processMouseMove();
+}
+
+void MetalRenderer::signal(RendererSignal signalType, double x, double y) {
+    switch (signalType) {
+    case RendererSignal::CursorMoved:
+    case RendererSignal::CursorEntered:
+        if (!m_cursorInside || x != m_cursorX || y != m_cursorY) {
+            m_cursorInside = true;
+            m_cursorX = x;
+            m_cursorY = y;
+            m_cursorModified = true;
+            m_needsRedraw = true;
+        }
+        break;
+    case RendererSignal::CursorLeft:
+        if (m_cursorInside) {
+            m_cursorInside = false;
+            m_cursorModified = false;
+            for (Menu* menu : m_menus)
+                if (menu) menu->clearHover();
+            m_needsRedraw = true;
+        }
+        break;
+    case RendererSignal::ContentChanged:
+        m_needsRedraw = true;
+        if (m_cursorInside) m_cursorModified = true;
+        break;
+    case RendererSignal::WindowExposed:
+        m_needsRedraw = true;
+        break;
+    }
+}
+
+void MetalRenderer::processMouseMove() {
+    if (!m_cursorModified) return;
+    m_cursorModified = false;
     m_cursorInside = true;
-    m_cursorX = cursorX;
-    m_cursorY = cursorY;
     syncMenus();
     Rectangle* hit = nullptr;
     for (auto it = m_rectangles.rbegin(); it != m_rectangles.rend(); ++it) {
         const Rectangle* rectangle = *it;
         if (rectangle && rectangle->visible &&
-            cursorX >= rectangle->x && cursorX <= rectangle->x + rectangle->width &&
-            cursorY >= rectangle->y && cursorY <= rectangle->y + rectangle->height) {
+            m_cursorX >= rectangle->x && m_cursorX <= rectangle->x + rectangle->width &&
+            m_cursorY >= rectangle->y && m_cursorY <= rectangle->y + rectangle->height) {
             hit = *it;
             break;
         }
@@ -341,7 +395,7 @@ void MetalRenderer::dispatchMouseMove(double cursorX, double cursorY) {
     for (auto it = m_menuSnapshots.rbegin(); it != m_menuSnapshots.rend(); ++it) {
         if (!handled && hit && std::find(it->rectangles.begin(),
                                          it->rectangles.end(), hit) != it->rectangles.end()) {
-            handled = it->menu->handlePointerMove(cursorX, cursorY);
+            handled = it->menu->handlePointerMove(m_cursorX, m_cursorY);
         } else {
             it->menu->clearHover();
         }
@@ -349,14 +403,15 @@ void MetalRenderer::dispatchMouseMove(double cursorX, double cursorY) {
 }
 
 void MetalRenderer::dispatchMouseLeave() {
-    m_cursorInside = false;
-    for (Menu* menu : m_menus) if (menu) menu->clearHover();
+    signal(RendererSignal::CursorLeft);
 }
 
 void MetalRenderer::dispatchMouseButton(int button, int action, int mods,
                                         double cursorX, double cursorY) {
     (void)mods;
     if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
+    signal(RendererSignal::CursorMoved, cursorX, cursorY);
+    processMouseMove();
     syncMenus();
 
     TextBox* hitTextBox = nullptr;
@@ -395,13 +450,16 @@ void MetalRenderer::dispatchMouseButton(int button, int action, int mods,
         auto callback = hit->onClick;
         if (callback) callback();
     }
+    signal(RendererSignal::ContentChanged);
 }
 
-void MetalRenderer::updateAnimations(float deltaSeconds) {
+bool MetalRenderer::updateAnimations(float deltaSeconds) {
+    bool changed = false;
     for (Rectangle* rectangle : m_rectangles)
-        if (rectangle) rectangle->advanceAnimation(deltaSeconds);
+        if (rectangle) changed = rectangle->advanceAnimation(deltaSeconds) || changed;
     for (Menu* menu : m_menus)
-        if (menu) menu->advanceAnimation(deltaSeconds);
+        if (menu) changed = menu->advanceAnimation(deltaSeconds) || changed;
+    return changed;
 }
 
 void MetalRenderer::buildTextBatch() {
@@ -662,19 +720,26 @@ void MetalRenderer::syncRectangleBatch() {
 
 bool MetalRenderer::drawFrame() {
     if (!m_context) return false;
+    if (!m_needsRedraw && !hasActiveAnimations()) return true;
     if (!m_texturesUploaded) {
         std::cerr << "Metal renderer: call uploadTextures() after registering textures\n";
         return false;
     }
-    if (m_fbWidth <= 0 || m_fbHeight <= 0) return true;
+    if (m_fbWidth <= 0 || m_fbHeight <= 0) {
+        m_needsRedraw = false;
+        return true;
+    }
     const auto now = std::chrono::steady_clock::now();
     float deltaSeconds = 0.0f;
     if (m_lastFrameTime.time_since_epoch().count() != 0)
         deltaSeconds = std::chrono::duration<float>(now - m_lastFrameTime).count();
     m_lastFrameTime = now;
-    updateAnimations(std::clamp(deltaSeconds, 0.0f, 0.1f));
+    if (updateAnimations(std::clamp(deltaSeconds, 0.0f, 0.1f))) {
+        m_needsRedraw = true;
+        if (m_cursorInside) m_cursorModified = true;
+    }
+    processMouseMove();
     syncMenus();
-    if (m_cursorInside) dispatchMouseMove(m_cursorX, m_cursorY);
     syncRectangleBatch();
     buildTextBatch();
 
@@ -693,7 +758,7 @@ bool MetalRenderer::drawFrame() {
             draw.blurRadius, draw.x, draw.y, draw.width, draw.height});
     }
 
-    return lyraMetalRender(
+    const bool rendered = lyraMetalRender(
         m_context, m_rectangleVertices.empty() ? nullptr : m_rectangleVertices.data(),
         m_rectangleEffects.empty() ? nullptr : m_rectangleEffects.data(),
         static_cast<int32_t>(m_rectangleEffects.size() / 6),
@@ -704,6 +769,8 @@ bool MetalRenderer::drawFrame() {
         m_textDrawMetadata.empty() ? nullptr : m_textDrawMetadata.data(),
         static_cast<int32_t>(m_textDraws.size()),
         m_fbWidth, m_fbHeight, m_winWidth, m_winHeight) != 0;
+    if (rendered) m_needsRedraw = false;
+    return rendered;
 }
 
 void MetalRenderer::framebufferResized(int fbWidth, int fbHeight,
@@ -713,4 +780,14 @@ void MetalRenderer::framebufferResized(int fbWidth, int fbHeight,
     m_winWidth = winWidth;
     m_winHeight = winHeight;
     if (m_context) lyraMetalResize(m_context, fbWidth, fbHeight);
+    signal(RendererSignal::ContentChanged);
+}
+
+bool MetalRenderer::hasActiveAnimations() const {
+    if (m_fbWidth <= 0 || m_fbHeight <= 0) return false;
+    for (const Rectangle* rectangle : m_rectangles)
+        if (rectangle && rectangle->animationActive()) return true;
+    for (const Menu* menu : m_menus)
+        if (menu && menu->animationActive()) return true;
+    return false;
 }

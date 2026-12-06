@@ -79,20 +79,25 @@ int main(int argc, char** argv) {
     window.setResizeCallback([&renderer](int fbw, int fbh, int ww, int wh) {
         renderer.framebufferResized(fbw, fbh, ww, wh);
     });
+    window.setRefreshCallback([&renderer] {
+        renderer.signal(RendererSignal::WindowExposed);
+    });
     window.setMouseButtonCallback(
         [&renderer](int button, int action, int mods, double x, double y) {
             renderer.dispatchMouseButton(button, action, mods, x, y);
         });
     window.setCursorPositionCallback(
-        [&renderer](double x, double y) { renderer.dispatchMouseMove(x, y); });
+        [&renderer](double x, double y) {
+            renderer.signal(RendererSignal::CursorMoved, x, y);
+        });
     window.setCursorEnterCallback(
         [&renderer, &window](bool entered) {
             if (!entered) {
-                renderer.dispatchMouseLeave();
+                renderer.signal(RendererSignal::CursorLeft);
             } else {
                 double x, y;
                 window.cursorPos(x, y);
-                renderer.dispatchMouseMove(x, y);
+                renderer.signal(RendererSignal::CursorEntered, x, y);
             }
         });
     window.setCharCallback(
@@ -146,8 +151,14 @@ int main(int argc, char** argv) {
     }
 
     while (!window.shouldClose()) {
-        window.pollEvents();
-        if (!renderer.drawFrame()) break;
+        const bool animating = renderer.hasActiveAnimations();
+        if ((renderer.needsRedraw() || animating) && !renderer.drawFrame())
+            break;
+
+        if (renderer.hasActiveAnimations())
+            window.waitEventsTimeout(1.0 / 60.0);
+        else
+            window.waitEvents();
     }
 
     renderer.destroy();

@@ -17,6 +17,7 @@ class TextBox;
 class Menu;
 class TextureManager;
 #include "lyra/core/Texture.hpp"
+#include "lyra/core/RendererSignal.hpp"
 #include "lyra/components/Text.hpp"
 
 // Vulkan-backed renderer for X-19 (Lyra / Cloudsdale), Phase 2.
@@ -91,6 +92,9 @@ public:
                              double cursorX, double cursorY);
     void dispatchMouseMove(double cursorX, double cursorY);
     void dispatchMouseLeave();
+    // Signal pointer changes or invalidate the current frame after direct UI
+    // changes. The app can sleep while needsRedraw() and animations are false.
+    void signal(RendererSignal signal, double x = 0.0, double y = 0.0);
 
     // Draw one frame using the next available frame slot: update, record,
     // submit, and present without overwriting resources still used by the GPU.
@@ -102,6 +106,8 @@ public:
                             int winWidth, int winHeight);
 
     bool isValid() const { return m_valid; }
+    bool needsRedraw() const { return m_needsRedraw || m_cursorModified; }
+    bool hasActiveAnimations() const;
     VkDevice device() const { return m_device; }
     VkPhysicalDevice physicalDevice() const { return m_physicalDevice; }
     VkQueue graphicsQueue() const { return m_graphicsQueue; }
@@ -112,6 +118,7 @@ public:
 
 private:
     void syncMenus();
+    void processMouseMove();
     // ---- creation ----
     bool createInstance();
     bool pickPhysicalDevice();
@@ -146,7 +153,7 @@ private:
     void buildBatches();          // group rectangles by texture layer
     void buildTextBatch();
     bool detectBatchArrayModification();
-    void updateAnimations(float deltaSeconds);
+    bool updateAnimations(float deltaSeconds);
     void drawBatches(uint32_t imageIndex, uint32_t frameIndex);
     void uploadFrameBuffers(uint32_t frameIndex);
     bool blurSceneBackdrop(VkCommandBuffer commandBuffer, float x, float y,
@@ -333,6 +340,8 @@ private:
     Menu* m_focusedMenu = nullptr;
     double m_cursorX = 0.0, m_cursorY = 0.0;
     bool m_cursorInside = false;
+    bool m_cursorModified = false;
+    bool m_needsRedraw = true;
     struct MenuSnapshot {
         Menu* menu = nullptr;
         std::uint64_t revision = 0;

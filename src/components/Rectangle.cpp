@@ -38,6 +38,10 @@ void Rectangle::cancelAnimation() {
     m_positionAnimation.reset();
 }
 
+bool Rectangle::animationActive() const {
+    return m_positionAnimation && m_positionAnimation->active();
+}
+
 bool Rectangle::advanceAnimation(float deltaSeconds) {
     if (!m_positionAnimation) return false;
     const float oldX = x;

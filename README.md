@@ -1,8 +1,9 @@
 # Lyra
 
-### First version: Cloudsdale
+### Current release: Wildwood
 
-**Update Cloudsdale 8, Structure design by Beckett Wen, implementation by MAI Code 2 Flash**
+**Lyra 1.3.0 — Wildwood**<br>
+Structure design by Beckett Wen; implementation by MAI Code 2 Flash.
 
 Experimental UI framework with a platform-native rendering backend: Swift/Metal
 on macOS and Vulkan on other platforms. The framework retains the same
@@ -15,7 +16,7 @@ batch detection, and mouse event dispatch.
 The effect design adds optional Gaussian backdrop blur for widgets/text and an
 optional macOS system window backdrop.
 
-**Version:** `0.2.0` — **Cloudsdale**
+**Version:** `1.3.0` — **Wildwood**
 
 **macOS backend: Swift + Metal. Other platforms: Vulkan.** OpenGL/GLEW are not
 part of the active build.
@@ -110,6 +111,18 @@ part of the active build.
   topmost enabled rectangle under the cursor. A left-button press invokes its
   `onClick` response once; other buttons/actions and outside clicks are ignored.
 - The demo animates a blue rectangle with a repeating cubic Bezier path.
+
+### On-demand rendering
+- The application waits for GLFW events while the UI is idle and redraws only
+  after a renderer signal marks the frame dirty. Active animations continue to
+  request timed frames.
+- Cursor movement is hit-tested when a pointer signal requests a redraw, not on
+  every rendered frame. Geometry changes and animation movement refresh hover
+  state under a stationary cursor.
+- If an application changes a registered component directly (including calling
+  component mutation methods outside Lyra's input callbacks), call
+  `renderer.signal(RendererSignal::ContentChanged)` so Lyra can refresh hover
+  state and redraw.
 
 ### Views (Phase 6)
 - `ViewSpace` creates horizontal (row) and vertical (column) containers.
@@ -210,6 +223,7 @@ include/lyra/
     Texture.hpp                 # shared PPM loader; Vulkan-side texture manager
     View.hpp                    # horizontal/vertical view containers and layout
     Renderer.hpp                # platform-selected renderer entry point
+    RendererSignal.hpp          # unified pointer/content/redraw signals
     Version.hpp                 # canonical project/version metadata
     API_Portal.hpp              # public API entry point
   components/                   # standard, user-facing UI components
@@ -239,6 +253,7 @@ version, and codename. CMake reads its numeric version macros to configure the
 package version and fails configuration if the header or required macros are
 missing. The executable includes and uses the header for startup/window
 metadata; the Vulkan backend also uses it for Vulkan application metadata.
+The current values are **Lyra**, version **1.3.0**, codename **Wildwood**.
 Update the macros in `include/lyra/core/Version.hpp` to change the version; do not duplicate the
 version number in CMake or application source.
 

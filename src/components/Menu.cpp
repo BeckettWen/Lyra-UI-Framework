@@ -506,5 +506,8 @@ bool Menu::advanceAnimation(float deltaSeconds) {
 }
 
 bool Menu::animationActive() const {
-    return m_positionAnimation && m_positionAnimation->active();
+    if (m_positionAnimation && m_positionAnimation->active()) return true;
+    for (const Item& item : m_items)
+        if (item.submenu && item.submenu->animationActive()) return true;
+    return false;
 }

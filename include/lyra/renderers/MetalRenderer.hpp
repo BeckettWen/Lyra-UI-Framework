@@ -5,6 +5,7 @@
 
 #include "lyra/components/Text.hpp"
 #include "lyra/core/Texture.hpp"
+#include "lyra/core/RendererSignal.hpp"
 
 #include <array>
 #include <chrono>
@@ -44,19 +45,25 @@ public:
                              double cursorX, double cursorY);
     void dispatchMouseMove(double cursorX, double cursorY);
     void dispatchMouseLeave();
+    // Signal pointer changes or invalidate the current frame after direct UI
+    // changes. The app can sleep while needsRedraw() and animations are false.
+    void signal(RendererSignal signal, double x = 0.0, double y = 0.0);
     bool drawFrame();
     void framebufferResized(int fbWidth, int fbHeight,
                             int winWidth, int winHeight);
 
     bool isValid() const { return m_context != nullptr; }
+    bool needsRedraw() const { return m_needsRedraw || m_cursorModified; }
+    bool hasActiveAnimations() const;
     int framebufferWidth() const { return m_fbWidth; }
     int framebufferHeight() const { return m_fbHeight; }
 
 private:
-    void updateAnimations(float deltaSeconds);
+    bool updateAnimations(float deltaSeconds);
     void buildTextBatch();
     void syncMenus();
     void syncRectangleBatch();
+    void processMouseMove();
 
     struct TextDraw {
         uint32_t firstIndex = 0;
@@ -77,6 +84,8 @@ private:
     Menu* m_focusedMenu = nullptr;
     double m_cursorX = 0.0, m_cursorY = 0.0;
     bool m_cursorInside = false;
+    bool m_cursorModified = false;
+    bool m_needsRedraw = true;
     struct MenuSnapshot {
         Menu* menu = nullptr;
         std::uint64_t revision = 0;

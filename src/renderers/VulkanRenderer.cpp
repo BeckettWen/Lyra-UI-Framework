@@ -142,6 +142,9 @@ bool VulkanRenderer::init(GLFWwindow* window, int fbWidth, int fbHeight,
 
     m_lastFrameTime = std::chrono::steady_clock::now();
     m_batchesDirty = true;
+    m_needsRedraw = true;
+    m_cursorInside = false;
+    m_cursorModified = false;
     m_valid = true;
     std::cout << "Renderer: Vulkan initialized ("
               << m_fbWidth << "x" << m_fbHeight << " framebuffer)\n";
@@ -1728,12 +1731,14 @@ bool VulkanRenderer::createSyncObjects() {
 // ---------------------------------------------------------------------------
 int VulkanRenderer::addTexture(TextureRecord tex) {
     int layer = m_textureManager->addTexture(std::move(tex));
+    if (layer >= 0) signal(RendererSignal::ContentChanged);
     return layer;
 }
 
 bool VulkanRenderer::uploadTextures() {
     if (!m_textureManager->hasTextures()) {
         m_texturesUploaded = true;
+        signal(RendererSignal::ContentChanged);
         return true;
     }
     if (!m_textureManager->uploadToVulkan(m_device, m_physicalDevice,
@@ -1741,7 +1746,9 @@ bool VulkanRenderer::uploadTextures() {
         return false;
     }
     m_texturesUploaded = true;
-    return updateDescriptorSet();
+    const bool updated = updateDescriptorSet();
+    if (updated) signal(RendererSignal::ContentChanged);
+    return updated;
 }
 
 // ---------------------------------------------------------------------------
@@ -1754,6 +1761,7 @@ void VulkanRenderer::framebufferResized(int fbWidth, int fbHeight,
     m_winWidth = winWidth;
     m_winHeight = winHeight;
     m_swapchainOutdated = true;
+    signal(RendererSignal::ContentChanged);
 }
 
 bool VulkanRenderer::recreateSwapchain() {
@@ -1874,13 +1882,16 @@ bool VulkanRenderer::detectBatchArrayModification() {
     return geometryChanged ? false : m_batchesDirty;
 }
 
-void VulkanRenderer::updateAnimations(float deltaSeconds) {
+bool VulkanRenderer::updateAnimations(float deltaSeconds) {
+    bool changed = false;
     for (Rectangle* rectangle : m_rectangles) {
-        if (rectangle) rectangle->advanceAnimation(deltaSeconds);
+        if (rectangle)
+            changed = rectangle->advanceAnimation(deltaSeconds) || changed;
     }
     for (Menu* menu : m_menus) {
-        if (menu) menu->advanceAnimation(deltaSeconds);
+        if (menu) changed = menu->advanceAnimation(deltaSeconds) || changed;
     }
+    return changed;
 }
 
 void VulkanRenderer::buildTextBatch() {
@@ -2490,6 +2501,11 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
 // ---------------------------------------------------------------------------
 bool VulkanRenderer::drawFrame() {
     if (!m_valid) return false;
+    if (!m_needsRedraw && !hasActiveAnimations()) return true;
+    if (m_fbWidth <= 0 || m_fbHeight <= 0) {
+        m_needsRedraw = false;
+        return true;
+    }
 
     if (m_swapchainOutdated) {
         if (!recreateSwapchain()) return false;
@@ -2521,6 +2537,7 @@ bool VulkanRenderer::drawFrame() {
                                 &imageIndex);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainOutdated = true;
+        m_needsRedraw = true;
         return true;
     }
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
@@ -2552,9 +2569,12 @@ bool VulkanRenderer::drawFrame() {
         frameTime - m_lastFrameTime).count();
     m_lastFrameTime = frameTime;
     deltaSeconds = std::clamp(deltaSeconds, 0.0f, 0.1f);
-    updateAnimations(deltaSeconds);
+    if (updateAnimations(deltaSeconds)) {
+        m_needsRedraw = true;
+        if (m_cursorInside) m_cursorModified = true;
+    }
+    processMouseMove();
     syncMenus();
-    if (m_cursorInside) dispatchMouseMove(m_cursorX, m_cursorY);
     if (detectBatchArrayModification()) {
         buildBatches();
         m_batchesDirty = false;
@@ -2590,11 +2610,23 @@ bool VulkanRenderer::drawFrame() {
     res = vkQueuePresentKHR(m_graphicsQueue, &present);
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
         m_swapchainOutdated = true;
+        m_needsRedraw = true;
     } else if (!checkValidationResult(res, "vkQueuePresentKHR")) {
         return false;
+    } else {
+        m_needsRedraw = false;
     }
 
     return true;
+}
+
+bool VulkanRenderer::hasActiveAnimations() const {
+    if (m_fbWidth <= 0 || m_fbHeight <= 0) return false;
+    for (const Rectangle* rectangle : m_rectangles)
+        if (rectangle && rectangle->animationActive()) return true;
+    for (const Menu* menu : m_menus)
+        if (menu && menu->animationActive()) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -2604,6 +2636,7 @@ int VulkanRenderer::addRectangle(Rectangle* rect) {
     if (!rect) return -1;
     m_rectangles.push_back(rect);
     m_batchesDirty = true;
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_rectangles.size()) - 1;
 }
 
@@ -2612,12 +2645,14 @@ void VulkanRenderer::removeRectangle(Rectangle* rect) {
         std::remove(m_rectangles.begin(), m_rectangles.end(), rect),
         m_rectangles.end());
     m_batchesDirty = true;
+    signal(RendererSignal::ContentChanged);
 }
 
 int VulkanRenderer::addText(TextLabel* text) {
     if (!text) return -1;
     m_textLabels.push_back(text);
     m_textBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_textLabels.size()) - 1;
 }
 
@@ -2626,6 +2661,7 @@ void VulkanRenderer::removeText(TextLabel* text) {
         std::remove(m_textLabels.begin(), m_textLabels.end(), text),
         m_textLabels.end());
     m_textBatchDirty = true;
+    signal(RendererSignal::ContentChanged);
 }
 
 int VulkanRenderer::addMenu(Menu* menu) {
@@ -2639,6 +2675,7 @@ int VulkanRenderer::addMenu(Menu* menu) {
     for (Rectangle* rectangle : snapshot.rectangles) addRectangle(rectangle);
     for (TextLabel* label : snapshot.labels) addText(label);
     m_menuSnapshots.push_back(std::move(snapshot));
+    signal(RendererSignal::ContentChanged);
     return static_cast<int>(m_menus.size()) - 1;
 }
 
@@ -2660,6 +2697,7 @@ void VulkanRenderer::removeMenu(Menu* menu) {
             removeText(label);
         m_menuSnapshots.erase(snapshot);
     }
+    signal(RendererSignal::ContentChanged);
 }
 
 void VulkanRenderer::syncMenus() {
@@ -2667,6 +2705,7 @@ void VulkanRenderer::syncMenus() {
         if (!snapshot.menu ||
             snapshot.revision == snapshot.menu->revision())
             continue;
+        m_needsRedraw = true;
         std::vector<Rectangle*> rectangles;
         std::vector<TextLabel*> labels;
         snapshot.menu->collectVisuals(rectangles, labels);
@@ -2717,6 +2756,7 @@ void VulkanRenderer::dispatchChar(unsigned int codepoint) {
     for (TextBox* textBox : m_textBoxes) {
         if (textBox && textBox->focused()) {
             textBox->appendCodepoint(codepoint);
+            signal(RendererSignal::ContentChanged);
             return;
         }
     }
@@ -2729,6 +2769,7 @@ void VulkanRenderer::dispatchKey(int key, int scancode, int action, int mods) {
     for (TextBox* textBox : m_textBoxes) {
         if (textBox && textBox->focused()) {
             if (key == GLFW_KEY_BACKSPACE) textBox->backspace();
+            signal(RendererSignal::ContentChanged);
             return;
         }
     }
@@ -2741,19 +2782,56 @@ void VulkanRenderer::dispatchKey(int key, int scancode, int action, int mods) {
     case GLFW_KEY_ENTER:
     case GLFW_KEY_KP_ENTER: m_focusedMenu->handleKey(Menu::Key::Activate); break;
     }
+    signal(RendererSignal::ContentChanged);
 }
 
 void VulkanRenderer::dispatchMouseMove(double cursorX, double cursorY) {
+    signal(RendererSignal::CursorMoved, cursorX, cursorY);
+    processMouseMove();
+}
+
+void VulkanRenderer::signal(RendererSignal signalType, double x, double y) {
+    switch (signalType) {
+    case RendererSignal::CursorMoved:
+    case RendererSignal::CursorEntered:
+        if (!m_cursorInside || x != m_cursorX || y != m_cursorY) {
+            m_cursorInside = true;
+            m_cursorX = x;
+            m_cursorY = y;
+            m_cursorModified = true;
+            m_needsRedraw = true;
+        }
+        break;
+    case RendererSignal::CursorLeft:
+        if (m_cursorInside) {
+            m_cursorInside = false;
+            m_cursorModified = false;
+            for (Menu* menu : m_menus)
+                if (menu) menu->clearHover();
+            m_needsRedraw = true;
+        }
+        break;
+    case RendererSignal::ContentChanged:
+        m_needsRedraw = true;
+        if (m_cursorInside) m_cursorModified = true;
+        break;
+    case RendererSignal::WindowExposed:
+        m_needsRedraw = true;
+        break;
+    }
+}
+
+void VulkanRenderer::processMouseMove() {
+    if (!m_cursorModified) return;
+    m_cursorModified = false;
     m_cursorInside = true;
-    m_cursorX = cursorX;
-    m_cursorY = cursorY;
     syncMenus();
     Rectangle* hit = nullptr;
     for (auto it = m_rectangles.rbegin(); it != m_rectangles.rend(); ++it) {
         const Rectangle* rectangle = *it;
         if (rectangle && rectangle->visible &&
-            cursorX >= rectangle->x && cursorX <= rectangle->x + rectangle->width &&
-            cursorY >= rectangle->y && cursorY <= rectangle->y + rectangle->height) {
+            m_cursorX >= rectangle->x && m_cursorX <= rectangle->x + rectangle->width &&
+            m_cursorY >= rectangle->y && m_cursorY <= rectangle->y + rectangle->height) {
             hit = *it;
             break;
         }
@@ -2762,7 +2840,7 @@ void VulkanRenderer::dispatchMouseMove(double cursorX, double cursorY) {
     for (auto it = m_menuSnapshots.rbegin(); it != m_menuSnapshots.rend(); ++it) {
         if (!handled && hit && std::find(it->rectangles.begin(),
                                          it->rectangles.end(), hit) != it->rectangles.end()) {
-            handled = it->menu->handlePointerMove(cursorX, cursorY);
+            handled = it->menu->handlePointerMove(m_cursorX, m_cursorY);
         } else {
             it->menu->clearHover();
         }
@@ -2770,14 +2848,15 @@ void VulkanRenderer::dispatchMouseMove(double cursorX, double cursorY) {
 }
 
 void VulkanRenderer::dispatchMouseLeave() {
-    m_cursorInside = false;
-    for (Menu* menu : m_menus) if (menu) menu->clearHover();
+    signal(RendererSignal::CursorLeft);
 }
 
 void VulkanRenderer::dispatchMouseButton(int button, int action, int mods,
                                          double cursorX, double cursorY) {
     (void)mods;
     if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
+    signal(RendererSignal::CursorMoved, cursorX, cursorY);
+    processMouseMove();
     syncMenus();
 
     TextBox* hitTextBox = nullptr;
@@ -2815,4 +2894,5 @@ void VulkanRenderer::dispatchMouseButton(int button, int action, int mods,
         auto callback = hit->onClick;
         if (callback) callback();
     }
+    signal(RendererSignal::ContentChanged);
 }

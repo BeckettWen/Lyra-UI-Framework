@@ -3,9 +3,9 @@
 // Canonical Lyra version metadata. CMake reads the numeric fields to set the
 // project version; the executable uses the string fields for display/reporting.
 #define LYRA_VERSION_MAJOR 1
-#define LYRA_VERSION_MINOR 2
-#define LYRA_VERSION_PATCH 2
-#define LYRA_VERSION_CODENAME "Cloudsdale"
+#define LYRA_VERSION_MINOR 3
+#define LYRA_VERSION_PATCH 0
+#define LYRA_VERSION_CODENAME "Wildwood"
 #define LYRA_PROJECT_NAME "Lyra"
 
 #define LYRA_DETAIL_STRINGIFY(value) #value

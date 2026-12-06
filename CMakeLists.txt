@@ -99,6 +99,7 @@ set(LYRA_COMMON_SOURCES
     include/lyra/core/Version.hpp
     app/main.cpp
     include/lyra/core/API_Portal.hpp
+    include/lyra/core/RendererSignal.hpp
     include/lyra/core/Window.hpp
     src/core/Window.cpp
     include/lyra/core/Animation.hpp

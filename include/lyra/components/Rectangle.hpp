@@ -72,6 +72,7 @@ public:
                          float durationSeconds, uint32_t repeatCount = 1);
     void setAnimationRepeatCount(uint32_t repeatCount);
     void cancelAnimation();
+    bool animationActive() const;
     bool advanceAnimation(float deltaSeconds);
 
     // Write this rectangle's 4 vertices into vbuf.

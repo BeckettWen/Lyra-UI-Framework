@@ -25,6 +25,7 @@ bool Window::create(int width, int height, const char* title) {
     glfwSetCursorEnterCallback(m_window, onCursorEnter);
     glfwSetCharCallback(m_window, onChar);
     glfwSetKeyCallback(m_window, onKey);
+    glfwSetWindowRefreshCallback(m_window, onRefresh);
 
     glfwGetWindowSize(m_window, &m_width, &m_height);
     glfwGetFramebufferSize(m_window, &m_fbWidth, &m_fbHeight);
@@ -39,6 +40,10 @@ void Window::destroy() {
 }
 
 void Window::pollEvents() { glfwPollEvents(); }
+void Window::waitEvents() { glfwWaitEvents(); }
+void Window::waitEventsTimeout(double timeoutSeconds) {
+    glfwWaitEventsTimeout(timeoutSeconds);
+}
 
 bool Window::shouldClose() const {
     return m_window && glfwWindowShouldClose(m_window);
@@ -71,6 +76,10 @@ void Window::setCharCallback(CharCallback cb) {
 
 void Window::setKeyCallback(KeyCallback cb) {
     m_keyCb = std::move(cb);
+}
+
+void Window::setRefreshCallback(RefreshCallback cb) {
+    m_refreshCb = std::move(cb);
 }
 
 void Window::onFramebufferResize(GLFWwindow* win, int w, int h) {
@@ -114,4 +123,9 @@ void Window::onKey(GLFWwindow* win, int key, int scancode,
     Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
     if (!self || !self->m_keyCb) return;
     self->m_keyCb(key, scancode, action, mods);
+}
+
+void Window::onRefresh(GLFWwindow* win) {
+    Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
+    if (self && self->m_refreshCb) self->m_refreshCb();
 }
