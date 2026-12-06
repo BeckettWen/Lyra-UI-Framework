@@ -184,40 +184,39 @@ void VulkanRenderer::cleanup() {
         m_textureManager->destroy(m_device);
     }
 
-    if (m_vertexBuffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(m_device, m_vertexBuffer, nullptr);
-        m_vertexBuffer = VK_NULL_HANDLE;
-    }
-    if (m_vertexBufferMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(m_device, m_vertexBufferMemory, nullptr);
-        m_vertexBufferMemory = VK_NULL_HANDLE;
-    }
-    m_vertexMapped = nullptr;
+    for (FrameResources& frame : m_frames) {
+        if (frame.vertexMapped && frame.vertexBufferMemory != VK_NULL_HANDLE)
+            vkUnmapMemory(m_device, frame.vertexBufferMemory);
+        frame.vertexMapped = nullptr;
+        if (frame.vertexBuffer != VK_NULL_HANDLE)
+            vkDestroyBuffer(m_device, frame.vertexBuffer, nullptr);
+        frame.vertexBuffer = VK_NULL_HANDLE;
+        if (frame.vertexBufferMemory != VK_NULL_HANDLE)
+            vkFreeMemory(m_device, frame.vertexBufferMemory, nullptr);
+        frame.vertexBufferMemory = VK_NULL_HANDLE;
 
-    if (m_indexBuffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(m_device, m_indexBuffer, nullptr);
-        m_indexBuffer = VK_NULL_HANDLE;
-    }
-    if (m_indexBufferMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(m_device, m_indexBufferMemory, nullptr);
-        m_indexBufferMemory = VK_NULL_HANDLE;
-    }
-    m_indexMapped = nullptr;
+        if (frame.indexMapped && frame.indexBufferMemory != VK_NULL_HANDLE)
+            vkUnmapMemory(m_device, frame.indexBufferMemory);
+        frame.indexMapped = nullptr;
+        if (frame.indexBuffer != VK_NULL_HANDLE)
+            vkDestroyBuffer(m_device, frame.indexBuffer, nullptr);
+        frame.indexBuffer = VK_NULL_HANDLE;
+        if (frame.indexBufferMemory != VK_NULL_HANDLE)
+            vkFreeMemory(m_device, frame.indexBufferMemory, nullptr);
+        frame.indexBufferMemory = VK_NULL_HANDLE;
 
-    if (m_imageAvailableSemaphore != VK_NULL_HANDLE)
-        vkDestroySemaphore(m_device, m_imageAvailableSemaphore, nullptr);
-    m_imageAvailableSemaphore = VK_NULL_HANDLE;
-    if (m_renderFinishedSemaphore != VK_NULL_HANDLE)
-        vkDestroySemaphore(m_device, m_renderFinishedSemaphore, nullptr);
-    m_renderFinishedSemaphore = VK_NULL_HANDLE;
-    if (m_inFlightFence != VK_NULL_HANDLE)
-        vkDestroyFence(m_device, m_inFlightFence, nullptr);
-    m_inFlightFence = VK_NULL_HANDLE;
-
-    if (m_commandBuffer != VK_NULL_HANDLE && m_commandPool != VK_NULL_HANDLE) {
-        vkFreeCommandBuffers(m_device, m_commandPool, 1, &m_commandBuffer);
-        m_commandBuffer = VK_NULL_HANDLE;
+        if (frame.imageAvailableSemaphore != VK_NULL_HANDLE)
+            vkDestroySemaphore(m_device, frame.imageAvailableSemaphore, nullptr);
+        frame.imageAvailableSemaphore = VK_NULL_HANDLE;
+        if (frame.inFlightFence != VK_NULL_HANDLE)
+            vkDestroyFence(m_device, frame.inFlightFence, nullptr);
+        frame.inFlightFence = VK_NULL_HANDLE;
+        frame.commandBuffer = VK_NULL_HANDLE;
     }
+    m_vertexData.clear();
+    m_indexData.clear();
+    m_currentFrame = 0;
+
     if (m_commandPool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(m_device, m_commandPool, nullptr);
         m_commandPool = VK_NULL_HANDLE;
@@ -242,6 +241,12 @@ void VulkanRenderer::cleanup() {
 }
 
 void VulkanRenderer::cleanupSwapchain() {
+    for (VkSemaphore semaphore : m_renderFinishedSemaphores) {
+        if (semaphore != VK_NULL_HANDLE)
+            vkDestroySemaphore(m_device, semaphore, nullptr);
+    }
+    m_renderFinishedSemaphores.clear();
+    m_imagesInFlight.clear();
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
     auto destroyOffscreenImage = [this](VkImage& image, VkImageView& view,
                                         VkDeviceMemory& memory) {
@@ -478,6 +483,17 @@ bool VulkanRenderer::createSwapchain() {
 
     m_swapchainFormat = surfaceFormat.format;
     m_swapchainExtent = extent;
+    m_imagesInFlight.assign(imageCount2, VK_NULL_HANDLE);
+    m_renderFinishedSemaphores.assign(imageCount2, VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo presentSemaphoreInfo{};
+    presentSemaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (VkSemaphore& semaphore : m_renderFinishedSemaphores) {
+        if (vkCreateSemaphore(m_device, &presentSemaphoreInfo, nullptr,
+                              &semaphore) != VK_SUCCESS) {
+            std::cerr << "Renderer: presentation semaphore creation failed\n";
+            return false;
+        }
+    }
 
     std::cout << "Renderer: swapchain " << extent.width << "x" << extent.height
               << " images=" << imageCount2 << "\n";
@@ -749,6 +765,7 @@ bool VulkanRenderer::createGraphicsPipeline(const std::string& shaderDir) {
 bool VulkanRenderer::createCommandPool() {
     VkCommandPoolCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     ci.queueFamilyIndex = m_graphicsQueueFamily;
     if (vkCreateCommandPool(m_device, &ci, nullptr, &m_commandPool) != VK_SUCCESS) {
         std::cerr << "Renderer: vkCreateCommandPool failed\n";
@@ -759,11 +776,14 @@ bool VulkanRenderer::createCommandPool() {
     ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     ai.commandPool = m_commandPool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(m_device, &ai, &m_commandBuffer) != VK_SUCCESS) {
+    ai.commandBufferCount = MAX_FRAMES_IN_FLIGHT;
+    std::array<VkCommandBuffer, MAX_FRAMES_IN_FLIGHT> commandBuffers{};
+    if (vkAllocateCommandBuffers(m_device, &ai, commandBuffers.data()) != VK_SUCCESS) {
         std::cerr << "Renderer: vkAllocateCommandBuffers failed\n";
         return false;
     }
+    for (uint32_t index = 0; index < MAX_FRAMES_IN_FLIGHT; ++index)
+        m_frames[index].commandBuffer = commandBuffers[index];
     return true;
 }
 
@@ -1110,14 +1130,21 @@ bool VulkanRenderer::createBuffers() {
         return true;
     };
 
-    if (!createBuffer(m_vertexBufferSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                      m_vertexBuffer, m_vertexBufferMemory,
-                      reinterpret_cast<void*&>(m_vertexMapped)))
-        return false;
-    if (!createBuffer(m_indexBufferSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                      m_indexBuffer, m_indexBufferMemory,
-                      reinterpret_cast<void*&>(m_indexMapped)))
-        return false;
+    for (FrameResources& frame : m_frames) {
+        void* vertexData = nullptr;
+        if (!createBuffer(m_vertexBufferSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                          frame.vertexBuffer, frame.vertexBufferMemory,
+                          vertexData))
+            return false;
+        frame.vertexMapped = static_cast<float*>(vertexData);
+
+        void* indexData = nullptr;
+        if (!createBuffer(m_indexBufferSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                          frame.indexBuffer, frame.indexBufferMemory,
+                          indexData))
+            return false;
+        frame.indexMapped = static_cast<uint32_t*>(indexData);
+    }
     return true;
 }
 
@@ -1462,23 +1489,25 @@ bool VulkanRenderer::createTextBuffers() {
         return vkMapMemory(m_device, memory, 0, size, 0, mapped) == VK_SUCCESS;
     };
 
-    void* vertexData = nullptr;
-    if (!createMappedBuffer(vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                            m_textVertexBuffer, m_textVertexBufferMemory,
-                            &vertexData)) {
-        std::cerr << "Text: failed to allocate text vertex buffer\n";
-        return false;
-    }
-    m_textVertexMapped = static_cast<float*>(vertexData);
+    for (FrameResources& frame : m_frames) {
+        void* vertexData = nullptr;
+        if (!createMappedBuffer(vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                frame.textVertexBuffer,
+                                frame.textVertexBufferMemory, &vertexData)) {
+            std::cerr << "Text: failed to allocate text vertex buffer\n";
+            return false;
+        }
+        frame.textVertexMapped = static_cast<float*>(vertexData);
 
-    void* indexData = nullptr;
-    if (!createMappedBuffer(indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                            m_textIndexBuffer, m_textIndexBufferMemory,
-                            &indexData)) {
-        std::cerr << "Text: failed to allocate text index buffer\n";
-        return false;
+        void* indexData = nullptr;
+        if (!createMappedBuffer(indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                frame.textIndexBuffer,
+                                frame.textIndexBufferMemory, &indexData)) {
+            std::cerr << "Text: failed to allocate text index buffer\n";
+            return false;
+        }
+        frame.textIndexMapped = static_cast<uint32_t*>(indexData);
     }
-    m_textIndexMapped = static_cast<uint32_t*>(indexData);
     return true;
 }
 
@@ -1642,25 +1671,36 @@ void VulkanRenderer::destroyTextResources() {
     if (m_glyphArrayMemory != VK_NULL_HANDLE) vkFreeMemory(m_device, m_glyphArrayMemory, nullptr);
     m_glyphArrayMemory = VK_NULL_HANDLE;
 
-    if (m_textVertexMapped && m_textVertexBufferMemory != VK_NULL_HANDLE)
-        vkUnmapMemory(m_device, m_textVertexBufferMemory);
-    m_textVertexMapped = nullptr;
-    if (m_textVertexBuffer != VK_NULL_HANDLE)
-        vkDestroyBuffer(m_device, m_textVertexBuffer, nullptr);
-    m_textVertexBuffer = VK_NULL_HANDLE;
-    if (m_textVertexBufferMemory != VK_NULL_HANDLE)
-        vkFreeMemory(m_device, m_textVertexBufferMemory, nullptr);
-    m_textVertexBufferMemory = VK_NULL_HANDLE;
+    for (FrameResources& frame : m_frames) {
+        if (frame.textVertexMapped &&
+            frame.textVertexBufferMemory != VK_NULL_HANDLE)
+            vkUnmapMemory(m_device, frame.textVertexBufferMemory);
+        frame.textVertexMapped = nullptr;
+        if (frame.textVertexBuffer != VK_NULL_HANDLE)
+            vkDestroyBuffer(m_device, frame.textVertexBuffer, nullptr);
+        frame.textVertexBuffer = VK_NULL_HANDLE;
+        if (frame.textVertexBufferMemory != VK_NULL_HANDLE)
+            vkFreeMemory(m_device, frame.textVertexBufferMemory, nullptr);
+        frame.textVertexBufferMemory = VK_NULL_HANDLE;
 
-    if (m_textIndexMapped && m_textIndexBufferMemory != VK_NULL_HANDLE)
-        vkUnmapMemory(m_device, m_textIndexBufferMemory);
-    m_textIndexMapped = nullptr;
-    if (m_textIndexBuffer != VK_NULL_HANDLE)
-        vkDestroyBuffer(m_device, m_textIndexBuffer, nullptr);
-    m_textIndexBuffer = VK_NULL_HANDLE;
-    if (m_textIndexBufferMemory != VK_NULL_HANDLE)
-        vkFreeMemory(m_device, m_textIndexBufferMemory, nullptr);
-    m_textIndexBufferMemory = VK_NULL_HANDLE;
+        if (frame.textIndexMapped &&
+            frame.textIndexBufferMemory != VK_NULL_HANDLE)
+            vkUnmapMemory(m_device, frame.textIndexBufferMemory);
+        frame.textIndexMapped = nullptr;
+        if (frame.textIndexBuffer != VK_NULL_HANDLE)
+            vkDestroyBuffer(m_device, frame.textIndexBuffer, nullptr);
+        frame.textIndexBuffer = VK_NULL_HANDLE;
+        if (frame.textIndexBufferMemory != VK_NULL_HANDLE)
+            vkFreeMemory(m_device, frame.textIndexBufferMemory, nullptr);
+        frame.textIndexBufferMemory = VK_NULL_HANDLE;
+        frame.textRevision = 0;
+    }
+    m_textVertexData.clear();
+    m_textIndexData.clear();
+    m_cachedTextBatch.clear();
+    m_textDraws.clear();
+    m_textBatchDirty = true;
+    m_textRevision = 1;
     m_textIndexCount = 0;
 }
 
@@ -1671,14 +1711,14 @@ bool VulkanRenderer::createSyncObjects() {
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    if (vkCreateSemaphore(m_device, &sci, nullptr,
-                          &m_imageAvailableSemaphore) != VK_SUCCESS ||
-        vkCreateSemaphore(m_device, &sci, nullptr,
-                          &m_renderFinishedSemaphore) != VK_SUCCESS ||
-        vkCreateFence(m_device, &fci, nullptr,
-                      &m_inFlightFence) != VK_SUCCESS) {
-        std::cerr << "Renderer: sync object creation failed\n";
-        return false;
+    for (FrameResources& frame : m_frames) {
+        if (vkCreateSemaphore(m_device, &sci, nullptr,
+                              &frame.imageAvailableSemaphore) != VK_SUCCESS ||
+            vkCreateFence(m_device, &fci, nullptr,
+                          &frame.inFlightFence) != VK_SUCCESS) {
+            std::cerr << "Renderer: frame synchronization creation failed\n";
+            return false;
+        }
     }
     return true;
 }
@@ -1741,7 +1781,11 @@ void VulkanRenderer::buildBatches() {
     m_totalVertexCount = 0;
     m_totalIndexCount = 0;
 
-    if (!m_vertexMapped || !m_indexMapped) return;
+    if (m_frames[0].vertexMapped == nullptr ||
+        m_frames[0].indexMapped == nullptr)
+        return;
+    m_vertexData.resize(MAX_RECTANGLES * 4 * 9);
+    m_indexData.resize(MAX_RECTANGLES * 6);
 
     // Keep painter's order: merge only adjacent rectangles using the same
     // texture layer. Each draw group's vertices and indices are contiguous.
@@ -1782,8 +1826,8 @@ void VulkanRenderer::buildBatches() {
             currentGroup = &m_drawGroups.back();
         }
 
-        float* vertices = m_vertexMapped + m_totalVertexCount * 9;
-        uint32_t* indices = m_indexMapped + m_totalIndexCount;
+        float* vertices = m_vertexData.data() + m_totalVertexCount * 9;
+        uint32_t* indices = m_indexData.data() + m_totalIndexCount;
         rectangle->writeVertices(vertices);
         rectangle->writeIndices(indices, baseVertex);
 
@@ -1793,6 +1837,7 @@ void VulkanRenderer::buildBatches() {
         baseVertex += 4;
         ++rectangleCount;
     }
+    ++m_rectangleRevision;
 }
 
 bool VulkanRenderer::detectBatchArrayModification() {
@@ -1819,12 +1864,13 @@ bool VulkanRenderer::detectBatchArrayModification() {
             if (rectangle->visible &&
                 cached.vertexOffset != std::numeric_limits<size_t>::max()) {
                 rectangle->writeVertices(
-                    m_vertexMapped + cached.vertexOffset * 9);
+                    m_vertexData.data() + cached.vertexOffset * 9);
             }
             cached.geometry = geometry;
             geometryChanged = true;
         }
     }
+    if (geometryChanged) ++m_rectangleRevision;
     return geometryChanged ? false : m_batchesDirty;
 }
 
@@ -1838,7 +1884,10 @@ void VulkanRenderer::updateAnimations(float deltaSeconds) {
 }
 
 void VulkanRenderer::buildTextBatch() {
-    if (!m_textVertexMapped || !m_textIndexMapped || !m_fontAtlas.valid()) return;
+    if (m_frames[0].textVertexMapped == nullptr ||
+        m_frames[0].textIndexMapped == nullptr ||
+        !m_fontAtlas.valid())
+        return;
 
     const float atlasWidth = static_cast<float>(m_fontAtlas.width());
     const float atlasHeight = static_cast<float>(m_fontAtlas.height());
@@ -1920,13 +1969,13 @@ void VulkanRenderer::buildTextBatch() {
                 };
                 const uint32_t baseVertex = snapshot.vertexOffset + glyphCount * 4;
                 float* vertices =
-                    m_textVertexMapped + static_cast<size_t>(baseVertex) * 9;
+                    m_textVertexData.data() + static_cast<size_t>(baseVertex) * 9;
                 for (size_t corner = 0; corner < 4; ++corner)
                     std::copy_n(corners[corner], 9, vertices + corner * 9);
                 if (writeIndices) {
                     uint32_t* indices =
-                        m_textIndexMapped + static_cast<size_t>(draw.firstIndex +
-                                                                glyphCount * 6);
+                        m_textIndexData.data() + static_cast<size_t>(draw.firstIndex +
+                                                                     glyphCount * 6);
                     indices[0] = baseVertex;
                     indices[1] = baseVertex + 1;
                     indices[2] = baseVertex + 2;
@@ -1959,6 +2008,8 @@ void VulkanRenderer::buildTextBatch() {
     if (topologyChanged) {
         m_cachedTextBatch.clear();
         m_cachedTextBatch.reserve(m_textLabels.size());
+        m_textVertexData.resize(MAX_TEXT_GLYPHS * 4 * 9);
+        m_textIndexData.resize(MAX_TEXT_GLYPHS * 6);
         uint32_t glyphOffset = 0;
         bool capacityWarningPrinted = false;
         for (const TextLabel* label : m_textLabels) {
@@ -1973,9 +2024,13 @@ void VulkanRenderer::buildTextBatch() {
             m_cachedTextBatch.push_back(std::move(snapshot));
         }
         m_textIndexCount = glyphOffset * 6;
+        m_textVertexData.resize(static_cast<size_t>(glyphOffset) * 4 * 9);
+        m_textIndexData.resize(static_cast<size_t>(m_textIndexCount));
         m_textBatchDirty = false;
+        ++m_textRevision;
     } else {
         bool capacityWarningPrinted = false;
+        bool geometryChanged = false;
         for (size_t index = 0; index < m_textLabels.size(); ++index) {
             TextBatchSnapshot& snapshot = m_cachedTextBatch[index];
             const TextLabel& label = *m_textLabels[index];
@@ -1983,13 +2038,41 @@ void VulkanRenderer::buildTextBatch() {
                 snapshot.baselineY != label.baselineY ||
                 snapshot.color != label.color ||
                 snapshot.backdropBlurEnabled != label.backdropBlurEnabled ||
-                snapshot.backdropBlurRadius != label.backdropBlurRadius)
+                snapshot.backdropBlurRadius != label.backdropBlurRadius) {
                 updateLabel(snapshot, false, &capacityWarningPrinted);
+                geometryChanged = true;
+            }
         }
+        if (geometryChanged) ++m_textRevision;
     }
     for (const TextBatchSnapshot& snapshot : m_cachedTextBatch) {
         if (snapshot.draw.indexCount > 0)
             m_textDraws.push_back(snapshot.draw);
+    }
+}
+
+void VulkanRenderer::uploadFrameBuffers(uint32_t frameIndex) {
+    FrameResources& frame = m_frames[frameIndex];
+    if (frame.rectangleRevision != m_rectangleRevision) {
+        const size_t vertexBytes =
+            m_totalVertexCount * 9 * sizeof(float);
+        const size_t indexBytes =
+            m_totalIndexCount * sizeof(uint32_t);
+        if (vertexBytes > 0)
+            std::memcpy(frame.vertexMapped, m_vertexData.data(), vertexBytes);
+        if (indexBytes > 0)
+            std::memcpy(frame.indexMapped, m_indexData.data(), indexBytes);
+        frame.rectangleRevision = m_rectangleRevision;
+    }
+
+    if (frame.textRevision != m_textRevision) {
+        const size_t vertexBytes = m_textVertexData.size() * sizeof(float);
+        const size_t indexBytes = m_textIndexData.size() * sizeof(uint32_t);
+        if (vertexBytes > 0)
+            std::memcpy(frame.textVertexMapped, m_textVertexData.data(), vertexBytes);
+        if (indexBytes > 0)
+            std::memcpy(frame.textIndexMapped, m_textIndexData.data(), indexBytes);
+        frame.textRevision = m_textRevision;
     }
 }
 
@@ -2191,12 +2274,9 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
 }
 #endif
 
-void VulkanRenderer::drawBatches(uint32_t imageIndex) {
-#if !defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
-    if (m_drawGroups.empty() && m_textIndexCount == 0) return;
-#endif
-
-    VkCommandBuffer commandBuffer = m_commandBuffer;
+void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
+    const FrameResources& frame = m_frames[frameIndex];
+    VkCommandBuffer commandBuffer = frame.commandBuffer;
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2287,9 +2367,9 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex) {
                                     0, nullptr);
         }
         VkDeviceSize vertexOffset = 0;
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &m_vertexBuffer,
+        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer,
                                &vertexOffset);
-        vkCmdBindIndexBuffer(commandBuffer, m_indexBuffer, 0,
+        vkCmdBindIndexBuffer(commandBuffer, frame.indexBuffer, 0,
                              VK_INDEX_TYPE_UINT32);
         const float rectanglePushConstants[5] = {
             static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight),
@@ -2324,9 +2404,9 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex) {
                                 m_textPipelineLayout, 0, 1,
                                 &m_textDescriptorSet, 0, nullptr);
         VkDeviceSize textVertexOffset = 0;
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &m_textVertexBuffer,
+        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.textVertexBuffer,
                                &textVertexOffset);
-        vkCmdBindIndexBuffer(commandBuffer, m_textIndexBuffer, 0,
+        vkCmdBindIndexBuffer(commandBuffer, frame.textIndexBuffer, 0,
                              VK_INDEX_TYPE_UINT32);
         vkCmdPushConstants(commandBuffer, m_textPipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT, 0,
@@ -2415,13 +2495,29 @@ bool VulkanRenderer::drawFrame() {
         if (!recreateSwapchain()) return false;
     }
 
-    VkResult res = vkWaitForFences(m_device, 1, &m_inFlightFence, VK_TRUE,
+    const uint32_t frameIndex = m_currentFrame;
+    FrameResources& frame = m_frames[frameIndex];
+    VkResult res = vkWaitForFences(m_device, 1, &frame.inFlightFence, VK_TRUE,
                                    UINT64_MAX);
     if (!checkValidationResult(res, "vkWaitForFences")) return false;
 
+#if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
+    // The optional blur path currently shares offscreen attachments across
+    // frames. Serialize that configuration rather than racing their layouts.
+    for (uint32_t index = 0; index < MAX_FRAMES_IN_FLIGHT; ++index) {
+        if (index == frameIndex ||
+            m_frames[index].inFlightFence == VK_NULL_HANDLE)
+            continue;
+        res = vkWaitForFences(m_device, 1, &m_frames[index].inFlightFence,
+                              VK_TRUE, UINT64_MAX);
+        if (!checkValidationResult(res, "vkWaitForFences(offscreen)"))
+            return false;
+    }
+#endif
+
     uint32_t imageIndex = 0;
     res = vkAcquireNextImageKHR(m_device, m_swapchain, UINT64_MAX,
-                                m_imageAvailableSemaphore, VK_NULL_HANDLE,
+                                frame.imageAvailableSemaphore, VK_NULL_HANDLE,
                                 &imageIndex);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainOutdated = true;
@@ -2430,11 +2526,23 @@ bool VulkanRenderer::drawFrame() {
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
         return checkValidationResult(res, "vkAcquireNextImageKHR");
     }
+    if (imageIndex >= m_imagesInFlight.size() ||
+        imageIndex >= m_renderFinishedSemaphores.size()) {
+        std::cerr << "Renderer: acquired swapchain image has no frame resources\n";
+        return false;
+    }
+
+    if (m_imagesInFlight[imageIndex] != VK_NULL_HANDLE) {
+        res = vkWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex],
+                              VK_TRUE, UINT64_MAX);
+        if (!checkValidationResult(res, "vkWaitForFences(image)")) return false;
+    }
+    m_imagesInFlight[imageIndex] = frame.inFlightFence;
 
     // Reset only once an image was acquired and a submission is imminent. If
     // acquisition reports OUT_OF_DATE, the still-signaled fence remains safe
     // to wait on during swapchain recreation.
-    res = vkResetFences(m_device, 1, &m_inFlightFence);
+    res = vkResetFences(m_device, 1, &frame.inFlightFence);
     if (!checkValidationResult(res, "vkResetFences")) return false;
 
     // Update animated positions, detect any public geometry changes, and only
@@ -2452,27 +2560,29 @@ bool VulkanRenderer::drawFrame() {
         m_batchesDirty = false;
     }
     buildTextBatch();
-    drawBatches(imageIndex);
+    uploadFrameBuffers(frameIndex);
+    drawBatches(imageIndex, frameIndex);
 
     VkPipelineStageFlags waitStage =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.waitSemaphoreCount = 1;
-    submit.pWaitSemaphores = &m_imageAvailableSemaphore;
+    submit.pWaitSemaphores = &frame.imageAvailableSemaphore;
     submit.pWaitDstStageMask = &waitStage;
     submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &m_commandBuffer;
+    submit.pCommandBuffers = &frame.commandBuffer;
     submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &m_renderFinishedSemaphore;
+    submit.pSignalSemaphores = &m_renderFinishedSemaphores[imageIndex];
 
-    res = vkQueueSubmit(m_graphicsQueue, 1, &submit, m_inFlightFence);
+    res = vkQueueSubmit(m_graphicsQueue, 1, &submit, frame.inFlightFence);
     if (!checkValidationResult(res, "vkQueueSubmit")) return false;
+    m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 
     VkPresentInfoKHR present{};
     present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &m_renderFinishedSemaphore;
+    present.pWaitSemaphores = &m_renderFinishedSemaphores[imageIndex];
     present.swapchainCount = 1;
     present.pSwapchains = &m_swapchain;
     present.pImageIndices = &imageIndex;

@@ -14,6 +14,7 @@
 
 class Rectangle;
 class TextBox;
+class Menu;
 class TextureManager;
 #include "lyra/core/Texture.hpp"
 #include "lyra/components/Text.hpp"
@@ -28,8 +29,8 @@ class TextureManager;
 //   - Dynamic rendering (no VkRenderPass) + dynamic viewport/scissor.
 //   - Push constants (viewport, hi-DPI scale, texture layer) instead of
 //     per-draw uniform buffers.
-//   - Host-visible, host-coherent, persistently mapped vertex/index buffers,
-//     re-uploaded by memcpy each frame (CPU-updated batch).
+//   - Two frames in flight, with independent command, sync, and persistently
+//     mapped batch resources per frame slot.
 //
 // Phase 2 texture path:
 //   - Textures are registered via TextureManager, assigned stable layer
@@ -91,7 +92,8 @@ public:
     void dispatchMouseMove(double cursorX, double cursorY);
     void dispatchMouseLeave();
 
-    // Draw one frame: rebuild batches, record, submit, present.
+    // Draw one frame using the next available frame slot: update, record,
+    // submit, and present without overwriting resources still used by the GPU.
     // Returns false on unrecoverable error.
     bool drawFrame();
 
@@ -145,7 +147,8 @@ private:
     void buildTextBatch();
     bool detectBatchArrayModification();
     void updateAnimations(float deltaSeconds);
-    void drawBatches(uint32_t imageIndex);
+    void drawBatches(uint32_t imageIndex, uint32_t frameIndex);
+    void uploadFrameBuffers(uint32_t frameIndex);
     bool blurSceneBackdrop(VkCommandBuffer commandBuffer, float x, float y,
                            float width, float height, float radius);
     void beginSceneRendering(VkCommandBuffer commandBuffer,
@@ -222,12 +225,9 @@ private:
     VkPipelineLayout m_textPipelineLayout = VK_NULL_HANDLE;
     VkPipeline m_textPipeline = VK_NULL_HANDLE;
 
-    VkBuffer m_textVertexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_textVertexBufferMemory = VK_NULL_HANDLE;
-    float* m_textVertexMapped = nullptr;
-    VkBuffer m_textIndexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_textIndexBufferMemory = VK_NULL_HANDLE;
-    uint32_t* m_textIndexMapped = nullptr;
+    std::vector<float> m_textVertexData;
+    std::vector<uint32_t> m_textIndexData;
+    uint64_t m_textRevision = 1;
     uint32_t m_textIndexCount = 0;
     static constexpr uint32_t MAX_TEXT_GLYPHS = 4096;
     static constexpr unsigned int FONT_RASTER_SIZE = 48;
@@ -258,22 +258,40 @@ private:
     std::vector<TextBatchSnapshot> m_cachedTextBatch;
     bool m_textBatchDirty = true;
 
-    VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
+    static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
+    struct FrameResources {
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        VkSemaphore imageAvailableSemaphore = VK_NULL_HANDLE;
+        VkFence inFlightFence = VK_NULL_HANDLE;
 
-    // synchronization (single frame in flight for simplicity)
-    VkSemaphore m_imageAvailableSemaphore = VK_NULL_HANDLE;
-    VkSemaphore m_renderFinishedSemaphore = VK_NULL_HANDLE;
-    VkFence m_inFlightFence = VK_NULL_HANDLE;
+        VkBuffer vertexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory vertexBufferMemory = VK_NULL_HANDLE;
+        float* vertexMapped = nullptr;
+        VkBuffer indexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory indexBufferMemory = VK_NULL_HANDLE;
+        uint32_t* indexMapped = nullptr;
 
-    // host-visible, host-coherent, persistently mapped vertex/index buffers
-    VkBuffer m_vertexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_vertexBufferMemory = VK_NULL_HANDLE;
-    float* m_vertexMapped = nullptr;
+        VkBuffer textVertexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory textVertexBufferMemory = VK_NULL_HANDLE;
+        float* textVertexMapped = nullptr;
+        VkBuffer textIndexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory textIndexBufferMemory = VK_NULL_HANDLE;
+        uint32_t* textIndexMapped = nullptr;
+
+        uint64_t rectangleRevision = 0;
+        uint64_t textRevision = 0;
+    };
+    std::array<FrameResources, MAX_FRAMES_IN_FLIGHT> m_frames{};
+    uint32_t m_currentFrame = 0;
+    std::vector<VkFence> m_imagesInFlight;
+    // Per-image semaphores are not reused until that swapchain image is
+    // acquired again and the presentation engine has consumed its wait.
+    std::vector<VkSemaphore> m_renderFinishedSemaphores;
+
+    std::vector<float> m_vertexData;
+    std::vector<uint32_t> m_indexData;
+    uint64_t m_rectangleRevision = 1;
     size_t m_vertexBufferSize = 0;
-
-    VkBuffer m_indexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_indexBufferMemory = VK_NULL_HANDLE;
-    uint32_t* m_indexMapped = nullptr;
     size_t m_indexBufferSize = 0;
 
     // batch state: grouped draw calls
