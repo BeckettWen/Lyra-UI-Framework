@@ -25,6 +25,7 @@ option(LYRA_ENABLE_BACKDROP_BLUR
     "Build the in-app Gaussian backdrop blur for widgets and text" ON)
 option(LYRA_ENABLE_MACOS_WINDOW_BLUR
     "Build the optional macOS NSVisualEffectView window backdrop" OFF)
+option(LYRA_BUILD_LIBRARY "Build the Lyra static library for application embedding" ON)
 
 if(APPLE)
     if(NOT CMAKE_GENERATOR STREQUAL "Xcode" AND
@@ -95,9 +96,8 @@ endif()
 # ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
-set(LYRA_COMMON_SOURCES
+set(LYRA_LIBRARY_SOURCES
     include/lyra/core/Version.hpp
-    app/main.cpp
     include/lyra/core/API_Portal.hpp
     include/lyra/core/RendererSignal.hpp
     include/lyra/core/Window.hpp
@@ -114,9 +114,13 @@ set(LYRA_COMMON_SOURCES
     src/components/TextBox.cpp
     include/lyra/components/Menu.hpp
     src/components/Menu.cpp
+    include/lyra/components/Tab.hpp
+    src/components/Tab.cpp
     include/lyra/core/Texture.hpp
     src/core/Texture.cpp
 )
+
+set(LYRA_COMMON_SOURCES ${LYRA_LIBRARY_SOURCES} app/main.cpp)
 
 if(LYRA_USE_METAL)
     add_executable(x19 ${LYRA_COMMON_SOURCES}
@@ -196,6 +200,66 @@ target_compile_definitions(x19 PRIVATE
     FONT_PATH="${LYRA_FONT_FILE}"
 )
 
+# ---------------------------------------------------------------------------
+# Embeddable static library
+# ---------------------------------------------------------------------------
+if(LYRA_BUILD_LIBRARY)
+    if(LYRA_USE_METAL)
+        add_library(LyraLibrary STATIC ${LYRA_LIBRARY_SOURCES}
+            include/lyra/core/Renderer.hpp
+            include/lyra/renderers/MetalRenderer.hpp
+            src/renderers/MetalRenderer.mm
+            src/renderers/MetalRenderer.swift
+            src/core/ViewLayout.swift)
+        add_dependencies(LyraLibrary lyra_metal_shaders)
+        target_compile_definitions(LyraLibrary PRIVATE
+            LYRA_USE_METAL=1
+            LYRA_METALLIB_PATH="${CMAKE_INSTALL_PREFIX}/share/LyraShaders.metallib")
+        target_link_libraries(LyraLibrary PUBLIC glfw Freetype::Freetype
+            "-framework AppKit"
+            "-framework Metal"
+            "-framework QuartzCore")
+    else()
+        add_library(LyraLibrary STATIC ${LYRA_LIBRARY_SOURCES}
+            include/lyra/core/Renderer.hpp
+            include/lyra/renderers/VulkanRenderer.hpp
+            src/renderers/VulkanRenderer.cpp)
+        target_compile_definitions(LyraLibrary PRIVATE LYRA_USE_VULKAN=1)
+        target_link_libraries(LyraLibrary PUBLIC Vulkan::Vulkan glfw Freetype::Freetype)
+    endif()
+
+    if(LYRA_ENABLE_MACOS_WINDOW_BLUR AND LYRA_USE_METAL)
+        target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_MACOS_WINDOW_BLUR=1)
+    endif()
+    if(LYRA_ENABLE_BACKDROP_BLUR)
+        target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_BACKDROP_BLUR=1)
+    endif()
+
+    target_include_directories(LyraLibrary PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>)
+    target_compile_definitions(LyraLibrary PRIVATE FONT_PATH="${LYRA_FONT_FILE}")
+    set_target_properties(LyraLibrary PROPERTIES
+        OUTPUT_NAME Lyra
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_INSTALL_PREFIX}/lib"
+        ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_INSTALL_PREFIX}/lib"
+        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_INSTALL_PREFIX}/lib"
+        ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_INSTALL_PREFIX}/lib"
+        ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_INSTALL_PREFIX}/lib"
+        Swift_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/SwiftModules/$<CONFIG>"
+        XCODE_ATTRIBUTE_PRODUCT_MODULE_NAME "LyraMetalBackend")
+
+    install(TARGETS LyraLibrary ARCHIVE DESTINATION lib)
+    install(DIRECTORY include/ DESTINATION include
+            PATTERN ".DS_Store" EXCLUDE)
+    install(FILES packaging/swift/README.md DESTINATION .)
+    install(FILES LICENSE DESTINATION .)
+    if(LYRA_USE_METAL)
+        install(FILES "${LYRA_METALLIB}" DESTINATION share
+                RENAME LyraShaders.metallib)
+    endif()
+endif()
+
 # Keep build artifacts inside the project (under build/).
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
@@ -260,9 +324,19 @@ if(BUILD_TESTING)
     target_link_libraries(menu_test PRIVATE Freetype::Freetype)
     add_test(NAME menu COMMAND menu_test)
 
+    add_executable(tab_test
+        src/components/Tab.cpp
+        src/components/Rectangle.cpp
+        src/core/Animation.cpp
+        tests/TabTest.cpp
+    )
+    target_include_directories(tab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME tab COMMAND tab_test)
+
     add_executable(menu_input_test
         src/core/Animation.cpp
         src/components/Menu.cpp
+        src/components/Tab.cpp
         src/components/Rectangle.cpp
         src/components/Text.cpp
         src/components/TextBox.cpp

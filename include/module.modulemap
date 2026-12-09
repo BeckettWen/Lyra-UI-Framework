@@ -1,0 +1,5 @@
+module Lyra {
+    header "Lyra.hpp"
+    requires cplusplus
+    export *
+}

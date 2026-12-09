@@ -18,6 +18,7 @@
 #include "lyra/components/TextBox.hpp"
 #include "lyra/core/View.hpp"
 #include "lyra/components/Menu.hpp"
+#include "lyra/components/Tab.hpp"
 
 #include <iostream>
 #include <memory>
@@ -135,6 +136,21 @@ int main(int argc, char** argv) {
     }
     renderer.addMenu(&demoMenu);
 
+    TextLabel overviewText{"Overview content", 35.0f, 500.0f, 0.32f,
+                           {0.94f, 0.97f, 1.0f, 1.0f}};
+    TextLabel activityText{"Activity content", 35.0f, 500.0f, 0.32f,
+                           {0.94f, 0.97f, 1.0f, 1.0f}};
+    TextLabel settingsText{"Settings content", 35.0f, 500.0f, 0.32f,
+                           {0.94f, 0.97f, 1.0f, 1.0f}};
+    TabLayout tabs(25.0f, 430.0f, 110.0f, 40.0f);
+    const auto overview = tabs.addTab("Overview");
+    const auto activity = tabs.addTab("Activity");
+    const auto settings = tabs.addTab("Settings");
+    tabs.addContent(overview, overviewText);
+    tabs.addContent(activity, activityText);
+    tabs.addContent(settings, settingsText);
+    tabs.attach(renderer);
+
     if (!staticMenu && !demoMenu.animateBezierTo(
             315.0f, 330.0f,
             500.0f, 150.0f,
@@ -161,6 +177,7 @@ int main(int argc, char** argv) {
             window.waitEvents();
     }
 
+    tabs.detach();
     renderer.destroy();
     glfwTerminate();
     return 0;

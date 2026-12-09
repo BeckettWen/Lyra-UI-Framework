@@ -4,7 +4,7 @@
 // project version; the executable uses the string fields for display/reporting.
 #define LYRA_VERSION_MAJOR 1
 #define LYRA_VERSION_MINOR 3
-#define LYRA_VERSION_PATCH 0
+#define LYRA_VERSION_PATCH 1
 #define LYRA_VERSION_CODENAME "Wildwood"
 #define LYRA_PROJECT_NAME "Lyra"
 

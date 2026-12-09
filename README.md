@@ -213,6 +213,38 @@ menu.setColorPalette({
 - `advanceAnimation()` moves every menu component by the animation frame
   result; registered renderers synchronize it through `syncMenus()`.
 
+### Tabs
+- `Tab` derives from `Rectangle` and adds a text label and a non-interactive
+  underline. `TabLayout` arranges tabs horizontally and shows the selected
+  tab's rectangle and text content. The first tab is selected initially.
+- `setUnderlineFractions(height, inset)` configures the underline thickness as
+  a fraction of tab height and the inset on each side as a fraction of tab
+  width (both default to 5%). `setTabEnabled()` disables a tab; if it was
+  selected, the first enabled tab is selected instead.
+- `attach(renderer)` registers the layout using the existing Metal or Vulkan
+  rectangle and text APIs. `detach()` unregisters it and restores the content's
+  original visibility and enabled state. Direct layout changes signal a redraw.
+- The renderer and panel components are non-owning: they must outlive the
+  layout, or the layout must be detached before the renderer is destroyed.
+  Do not register panel components separately. Content visibility and enabled
+  state are captured when added; don't modify those properties while managed
+  by the layout. Only rectangles and text labels are supported as panel
+  content; composite widgets such as `TextBox` are not yet supported.
+
+```cpp
+TextLabel overviewText{"Overview content", 40.0f, 120.0f, 0.32f};
+TextLabel settingsText{"Settings content", 40.0f, 120.0f, 0.32f};
+TabLayout tabs(30.0f, 40.0f, 120.0f, 40.0f);
+const auto overview = tabs.addTab("Overview");
+const auto settings = tabs.addTab("Settings");
+tabs.addContent(overview, overviewText);
+tabs.addContent(settings, settingsText);
+tabs.attach(renderer);
+
+// Before destroying the renderer, or if the content stops being managed:
+tabs.detach();
+```
+
 ## Repository layout
 
 ```

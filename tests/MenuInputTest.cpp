@@ -1,4 +1,5 @@
 #include "lyra/components/Menu.hpp"
+#include "lyra/components/Tab.hpp"
 #include "lyra/core/Renderer.hpp"
 #include "lyra/components/TextBox.hpp"
 
@@ -44,4 +45,20 @@ int main() {
     renderer.dispatchMouseMove(20.0, 20.0);
     renderer.removeMenu(&menu);
     renderer.removeTextBox(&textBox);
+
+    TextLabel panelA{"First"};
+    TextLabel panelB{"Second"};
+    TabLayout tabs(10.0f, 100.0f, 100.0f, 40.0f);
+    tabs.addTab("First");
+    tabs.addTab("Second");
+    tabs.addContent(0, panelA);
+    tabs.addContent(1, panelB);
+    assert(tabs.attach(renderer));
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 120.0, 139.0);
+    assert(tabs.selectedIndex() == 1);
+    assert(!panelA.visible && panelB.visible);
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 20.0, 120.0);
+    assert(tabs.selectedIndex() == 0);
+    assert(panelA.visible && !panelB.visible);
+    tabs.detach();
 }
