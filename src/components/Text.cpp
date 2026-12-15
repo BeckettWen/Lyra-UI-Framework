@@ -123,7 +123,13 @@ bool FontAtlas::load(const std::string& fontPath, unsigned int pixelHeight) {
         }
         glyph.coverage.resize(pixelCount, 0);
 
-        const int pitch = bitmap.pitch;
+        if (bitmap.rows > 0 && bitmap.width > 0 && bitmap.buffer == nullptr) {
+            std::cerr << "Text: null glyph bitmap buffer for ASCII glyph " << code << '\n';
+            rasterizationFailed = true;
+            break;
+        }
+
+        const int64_t pitch = static_cast<int64_t>(bitmap.pitch);
         const size_t absolutePitch = static_cast<size_t>(pitch < 0 ? -pitch : pitch);
         for (unsigned int y = 0; y < bitmap.rows; ++y) {
             const unsigned int sourceY = pitch < 0 ? bitmap.rows - 1 - y : y;

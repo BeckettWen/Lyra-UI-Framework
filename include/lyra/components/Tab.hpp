@@ -11,8 +11,9 @@
 #include <string>
 #include <vector>
 
-// The inherited rectangle is the clickable area. The underline is decorative
-// and disabled for hit testing; labels are drawn by the normal text batch.
+// The inherited rectangle is the clickable area. The underline rectangle is a
+// decorative indicator (also used on the side of vertical tabs), and is
+// disabled for hit testing; labels use the normal text batch.
 class Tab : public Rectangle {
 public:
     Tab(float x, float y, float width, float height, const std::string& text);
@@ -20,12 +21,17 @@ public:
     Rectangle underline;
 };
 
+enum class TabOrientation { Horizontal, Vertical };
+enum class TabIndicatorSide { Left, Right };
+
 // Owns tabs, but not their panel components or renderer. The renderer and panel
 // components must outlive the layout, or detach before destroying the renderer.
 // Panel components must not be registered separately while attached.
 class TabLayout {
 public:
-    TabLayout(float x, float y, float tabWidth, float tabHeight);
+    TabLayout(float x, float y, float tabWidth, float tabHeight,
+              TabOrientation orientation = TabOrientation::Horizontal,
+              TabIndicatorSide side = TabIndicatorSide::Left);
     ~TabLayout();
     TabLayout(const TabLayout&) = delete;
     TabLayout& operator=(const TabLayout&) = delete;
@@ -41,8 +47,13 @@ public:
     std::size_t tabCount() const { return m_tabs.size(); }
     const Tab* tab(std::size_t index) const;
 
-    // Height is clamped to [0, 1], inset to [0, 0.5] per horizontal edge.
-    void setUnderlineFractions(float height, float horizontalInset);
+    // Thickness is a fraction of height for horizontal tabs, or width for
+    // vertical tabs; inset is a fraction of the indicator's length per end.
+    // Thickness is clamped to [0, 1], inset to [0, 0.5].
+    void setUnderlineFractions(float thickness, float inset);
+    // Selects the indicator side for vertical layouts; horizontal layouts
+    // always use the bottom edge.
+    void setIndicatorSide(TabIndicatorSide side);
     void setOnSelectionChanged(std::function<void(std::size_t)> callback);
 
     // Use the same API for Metal and Vulkan. Register a layout only once;
@@ -81,7 +92,9 @@ private:
     bool contains(const TextLabel* label) const;
 
     float m_x, m_y, m_tabWidth, m_tabHeight;
-    float m_underlineHeight = 0.05f, m_underlineInset = 0.05f;
+    TabOrientation m_orientation;
+    TabIndicatorSide m_indicatorSide;
+    float m_underlineThickness = 0.05f, m_underlineInset = 0.05f;
     std::vector<std::unique_ptr<Entry>> m_tabs;
     std::optional<std::size_t> m_selected;
     std::function<void(std::size_t)> m_onSelectionChanged;

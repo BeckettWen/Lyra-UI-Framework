@@ -48,6 +48,8 @@ std::vector<char> VulkanRenderer::readFile(const std::string& path) {
 
 VkShaderModule VulkanRenderer::createShaderModule(VkDevice device,
                                                   const std::vector<char>& code) {
+    if (code.empty() || (code.size() % sizeof(uint32_t)) != 0)
+        return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     createInfo.codeSize = code.size();
@@ -287,6 +289,10 @@ void VulkanRenderer::cleanupSwapchain() {
 bool VulkanRenderer::createInstance() {
     uint32_t glfwExtCount = 0;
     const char** glfwExts = glfwGetRequiredInstanceExtensions(&glfwExtCount);
+    if (!glfwExts || glfwExtCount == 0) {
+        std::cerr << "Renderer: GLFW returned no required Vulkan instance extensions\n";
+        return false;
+    }
 
     std::vector<const char*> extensions(glfwExts, glfwExts + glfwExtCount);
     extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
@@ -413,6 +419,10 @@ bool VulkanRenderer::createSwapchain() {
     uint32_t fmtCount = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(m_physicalDevice, m_surface, &fmtCount,
                                          nullptr);
+    if (fmtCount == 0) {
+        std::cerr << "Renderer: no Vulkan surface formats available\n";
+        return false;
+    }
     std::vector<VkSurfaceFormatKHR> formats(fmtCount);
     vkGetPhysicalDeviceSurfaceFormatsKHR(m_physicalDevice, m_surface,
                                          &fmtCount, formats.data());
@@ -1121,15 +1131,26 @@ bool VulkanRenderer::createBuffers() {
         ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(m_device, &ai, nullptr, &mem) != VK_SUCCESS) {
+        if (vkAllocateMemory(m_device, &ai, nullptr, &mem) != VK_SUCCESS ||
+            vkBindBufferMemory(m_device, buf, mem, 0) != VK_SUCCESS) {
+            if (mem != VK_NULL_HANDLE) {
+                vkFreeMemory(m_device, mem, nullptr);
+                mem = VK_NULL_HANDLE;
+            }
             vkDestroyBuffer(m_device, buf, nullptr);
             buf = VK_NULL_HANDLE;
             return false;
         }
-        vkBindBufferMemory(m_device, buf, mem, 0);
         void* data = nullptr;
-        vkMapMemory(m_device, mem, 0, size, 0, &data);
-        mapped = static_cast<float*>(data);
+        if (vkMapMemory(m_device, mem, 0, size, 0, &data) != VK_SUCCESS ||
+            data == nullptr) {
+            vkFreeMemory(m_device, mem, nullptr);
+            mem = VK_NULL_HANDLE;
+            vkDestroyBuffer(m_device, buf, nullptr);
+            buf = VK_NULL_HANDLE;
+            return false;
+        }
+        mapped = data;
         return true;
     };
 
@@ -2382,15 +2403,22 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
                                &vertexOffset);
         vkCmdBindIndexBuffer(commandBuffer, frame.indexBuffer, 0,
                              VK_INDEX_TYPE_UINT32);
-        const float rectanglePushConstants[5] = {
-            static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight),
-            m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
-            m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f,
-            static_cast<float>(rectangle->textureLayer),
+        struct RectanglePushConstants {
+            float viewport[2];
+            float scale[2];
+            int32_t layer;
+        };
+        static_assert(sizeof(RectanglePushConstants) == 20,
+                      "Push constants must match textured.frag layout");
+        const RectanglePushConstants rectanglePushConstants{
+            {static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight)},
+            {m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
+             m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f},
+            static_cast<int32_t>(rectangle->textureLayer),
         };
         vkCmdPushConstants(commandBuffer, m_pipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(rectanglePushConstants), rectanglePushConstants);
+                           0, sizeof(rectanglePushConstants), &rectanglePushConstants);
         vkCmdDrawIndexed(commandBuffer, rectangleCount * 6, 1,
                          visibleRectangleIndex * 6, 0, 0);
         visibleRectangleIndex += rectangleCount;
@@ -2501,6 +2529,7 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
 // ---------------------------------------------------------------------------
 bool VulkanRenderer::drawFrame() {
     if (!m_valid) return false;
+    syncMenus();
     if (!m_needsRedraw && !hasActiveAnimations()) return true;
     if (m_fbWidth <= 0 || m_fbHeight <= 0) {
         m_needsRedraw = false;
@@ -2622,8 +2651,21 @@ bool VulkanRenderer::drawFrame() {
 
 bool VulkanRenderer::hasActiveAnimations() const {
     if (m_fbWidth <= 0 || m_fbHeight <= 0) return false;
-    for (const Rectangle* rectangle : m_rectangles)
-        if (rectangle && rectangle->animationActive()) return true;
+    auto isStaleMenuRectangle = [this](const Rectangle* rectangle) {
+        for (const MenuSnapshot& snapshot : m_menuSnapshots) {
+            if (!snapshot.menu || snapshot.revision == snapshot.menu->revision())
+                continue;
+            if (std::find(snapshot.rectangles.begin(), snapshot.rectangles.end(),
+                          rectangle) != snapshot.rectangles.end())
+                return true;
+        }
+        return false;
+    };
+    for (const Rectangle* rectangle : m_rectangles) {
+        if (rectangle && !isStaleMenuRectangle(rectangle) &&
+            rectangle->animationActive())
+            return true;
+    }
     for (const Menu* menu : m_menus)
         if (menu && menu->animationActive()) return true;
     return false;

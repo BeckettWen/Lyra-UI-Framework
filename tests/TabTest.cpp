@@ -78,4 +78,41 @@ int main() {
     assert(layout.attach(renderer));
     assert(!first.visible && !second.visible);
     layout.detach();
+
+    TextLabel verticalFirst{"First panel"};
+    TextLabel verticalSecond{"Second panel"};
+    TabLayout vertical(20, 100, 120, 40, TabOrientation::Vertical);
+    vertical.addTab("First");
+    vertical.addTab("Second");
+    assert(vertical.addContent(0, verticalFirst));
+    assert(vertical.addContent(1, verticalSecond));
+    assert(vertical.tab(1)->x == 20 && vertical.tab(1)->y == 140);
+    assert(vertical.tab(0)->underline.x == 20);
+    assert(std::abs(vertical.tab(0)->underline.y - 102.0f) < 0.001f);
+    assert(std::abs(vertical.tab(0)->underline.width - 6.0f) < 0.001f);
+    assert(std::abs(vertical.tab(0)->underline.height - 36.0f) < 0.001f);
+    assert(vertical.attach(renderer));
+    renderer.click(21, 150);
+    assert(vertical.selectedIndex() == 1);
+    assert(!verticalFirst.visible && verticalSecond.visible);
+    assert(!vertical.tab(0)->underline.visible && vertical.tab(1)->underline.visible);
+    const int before = renderer.signals;
+    vertical.setIndicatorSide(TabIndicatorSide::Right);
+    assert(renderer.signals > before);
+    assert(std::abs(vertical.tab(1)->underline.x - 134.0f) < 0.001f);
+    renderer.click(139, 110);
+    assert(vertical.selectedIndex() == 0);
+    vertical.setUnderlineFractions(0.1f, 0.25f);
+    assert(std::abs(vertical.tab(0)->underline.width - 12.0f) < 0.001f);
+    assert(std::abs(vertical.tab(0)->underline.y - 110.0f) < 0.001f);
+    assert(std::abs(vertical.tab(0)->underline.height - 20.0f) < 0.001f);
+    vertical.setIndicatorSide(TabIndicatorSide::Left);
+    assert(vertical.tab(0)->label.x >= vertical.tab(0)->underline.x +
+                                         vertical.tab(0)->underline.width);
+    vertical.detach();
+
+    TabLayout right(0, 0, 80, 30, TabOrientation::Vertical,
+                    TabIndicatorSide::Right);
+    right.addTab("Right");
+    assert(std::abs(right.tab(0)->underline.x - 76.0f) < 0.001f);
 }

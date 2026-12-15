@@ -4,6 +4,12 @@
 #include "lyra/components/TextBox.hpp"
 
 #include <cassert>
+#include <type_traits>
+
+static_assert(!std::is_copy_constructible_v<Renderer>,
+              "Renderer must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<Renderer>,
+              "Renderer must not be copy-assignable");
 
 int main() {
     Renderer renderer;
@@ -41,7 +47,14 @@ int main() {
     renderer.dispatchKey(GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
     assert(calls == 2);
 
+    renderer.framebufferResized(800, 600, 800, 600);
     menu.removeSubmenu(0);
+    assert(!renderer.hasActiveAnimations());
+    menu.addItem("Temporary");
+    assert(menu.removeItem(1));
+    assert(!renderer.hasActiveAnimations());
+    menu.clear();
+    assert(!renderer.hasActiveAnimations());
     renderer.dispatchMouseMove(20.0, 20.0);
     renderer.removeMenu(&menu);
     renderer.removeTextBox(&textBox);
@@ -61,4 +74,16 @@ int main() {
     assert(tabs.selectedIndex() == 0);
     assert(panelA.visible && !panelB.visible);
     tabs.detach();
+
+    TabLayout vertical(10.0f, 200.0f, 100.0f, 40.0f,
+                       TabOrientation::Vertical, TabIndicatorSide::Right);
+    vertical.addTab("First");
+    vertical.addTab("Second");
+    vertical.addContent(0, panelA);
+    vertical.addContent(1, panelB);
+    assert(vertical.attach(renderer));
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 109.0, 250.0);
+    assert(vertical.selectedIndex() == 1);
+    assert(!panelA.visible && panelB.visible);
+    vertical.detach();
 }

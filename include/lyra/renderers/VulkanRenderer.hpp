@@ -52,6 +52,8 @@ class VulkanRenderer {
 public:
     VulkanRenderer();
     ~VulkanRenderer();
+    VulkanRenderer(const VulkanRenderer&) = delete;
+    VulkanRenderer& operator=(const VulkanRenderer&) = delete;
 
     // Initialize Vulkan (instance, surface, device, swapchain, pipeline, ...).
     // shaderDir is the directory containing .vert.spv / .frag.spv files.

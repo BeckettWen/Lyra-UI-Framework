@@ -29,6 +29,17 @@ private struct LyraBlurUniforms {
     var horizontal: UInt32
 }
 
+private struct LyraTextDrawDescriptor {
+    var firstIndex: UInt32
+    var indexCount: UInt32
+    var blurEnabled: Float
+    var blurRadius: Float
+    var x: Float
+    var y: Float
+    var width: Float
+    var height: Float
+}
+
 private final class LyraFrameResources {
     var rectangleVertices: MTLBuffer?
     var rectangleVertexCapacity = 0
@@ -53,7 +64,8 @@ private final class LyraMetalRenderer {
     let copyPipeline: MTLRenderPipelineState
     let inAppBlurEnabled: Bool
     let windowBlurView: NSVisualEffectView?
-    private let inFlightFrames = DispatchSemaphore(value: 3)
+    private static let maxInFlightFrames = 3
+    private let inFlightFrames = DispatchSemaphore(value: maxInFlightFrames)
     private let frameResources = [LyraFrameResources(), LyraFrameResources(),
                                   LyraFrameResources()]
     private var nextFrameResource = 0
@@ -229,6 +241,15 @@ private final class LyraMetalRenderer {
         }
     }
 
+    func drainInFlightFrames() {
+        for _ in 0..<Self.maxInFlightFrames {
+            inFlightFrames.wait()
+        }
+        for _ in 0..<Self.maxInFlightFrames {
+            inFlightFrames.signal()
+        }
+    }
+
     func resize(width: Int, height: Int) {
         view.metalLayer.drawableSize = CGSize(width: max(width, 1), height: max(height, 1))
     }
@@ -315,10 +336,25 @@ private final class LyraMetalRenderer {
 
     private func scissor(_ x: Float, _ y: Float, _ width: Float, _ height: Float,
                          scaleX: Float, scaleY: Float) -> MTLScissorRect? {
-        let left = max(Int(floor(x * scaleX)), 0)
-        let top = max(Int(floor(y * scaleY)), 0)
-        let right = min(Int(ceil((x + width) * scaleX)), targetWidth)
-        let bottom = min(Int(ceil((y + height) * scaleY)), targetHeight)
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+              scaleX.isFinite, scaleY.isFinite,
+              width > 0, height > 0, scaleX > 0, scaleY > 0 else {
+            return nil
+        }
+        let scaledLeft = floor(x * scaleX)
+        let scaledTop = floor(y * scaleY)
+        let scaledRight = ceil((x + width) * scaleX)
+        let scaledBottom = ceil((y + height) * scaleY)
+        guard scaledLeft.isFinite, scaledTop.isFinite,
+              scaledRight.isFinite, scaledBottom.isFinite else {
+            return nil
+        }
+        let maxW = Float(targetWidth)
+        let maxH = Float(targetHeight)
+        let left = Int(min(max(scaledLeft, 0), maxW))
+        let top = Int(min(max(scaledTop, 0), maxH))
+        let right = Int(min(max(scaledRight, 0), maxW))
+        let bottom = Int(min(max(scaledBottom, 0), maxH))
         guard right > left, bottom > top else { return nil }
         return MTLScissorRect(x: left, y: top, width: right - left, height: bottom - top)
     }
@@ -428,11 +464,23 @@ private final class LyraMetalRenderer {
         let frame = frameResources[nextFrameResource]
         nextFrameResource = (nextFrameResource + 1) % frameResources.count
 
-        let rectangleVertexBytes = rectangleCount * 36 * MemoryLayout<Float>.size
-        let rectangleIndexCount = rectangleCount * 6
-        let rectangleIndexBytes = rectangleIndexCount * MemoryLayout<UInt32>.size
-        let textVertexBytes = textVertexCount * 9 * MemoryLayout<Float>.size
-        let textIndexBytes = textIndexCount * MemoryLayout<UInt32>.size
+        let (rectFloats, rectFloatsOverflow) = rectangleCount.multipliedReportingOverflow(by: 36)
+        let (rectangleVertexBytes, rectVBytesOverflow) =
+            rectFloats.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+        let (rectangleIndexCount, rectICountOverflow) =
+            rectangleCount.multipliedReportingOverflow(by: 6)
+        let (rectangleIndexBytes, rectIBytesOverflow) =
+            rectangleIndexCount.multipliedReportingOverflow(by: MemoryLayout<UInt32>.size)
+        let (textFloats, textFloatsOverflow) = textVertexCount.multipliedReportingOverflow(by: 9)
+        let (textVertexBytes, textVBytesOverflow) =
+            textFloats.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+        let (textIndexBytes, textIBytesOverflow) =
+            textIndexCount.multipliedReportingOverflow(by: MemoryLayout<UInt32>.size)
+        guard !rectFloatsOverflow, !rectVBytesOverflow,
+              !rectICountOverflow, !rectIBytesOverflow,
+              !textFloatsOverflow, !textVBytesOverflow, !textIBytesOverflow else {
+            return false
+        }
         guard ensureBuffer(&frame.rectangleVertices,
                            capacity: &frame.rectangleVertexCapacity,
                            byteCount: rectangleVertexBytes),
@@ -477,9 +525,9 @@ private final class LyraMetalRenderer {
                                   count: rectangleCount * 6)
             : UnsafeBufferPointer<Float>(start: nil, count: 0)
         let textMetadata = textDrawCount > 0
-            ? UnsafeBufferPointer(start: textDraws!.assumingMemoryBound(to: Float.self),
-                                  count: textDrawCount * 8)
-            : UnsafeBufferPointer<Float>(start: nil, count: 0)
+            ? UnsafeBufferPointer(start: textDraws!.assumingMemoryBound(to: LyraTextDrawDescriptor.self),
+                                  count: textDrawCount)
+            : UnsafeBufferPointer<LyraTextDrawDescriptor>(start: nil, count: 0)
 
         let scenePass = MTLRenderPassDescriptor()
         scenePass.colorAttachments[0].texture = scene
@@ -557,18 +605,20 @@ private final class LyraMetalRenderer {
            let textIndexBuffer = frame.textIndices,
            let glyphArray {
             for drawIndex in 0..<textDrawCount {
-                let base = drawIndex * 8
-                let firstIndex = max(Int(textMetadata[base]), 0)
-                let indexCount = max(Int(textMetadata[base + 1]), 0)
-                guard indexCount > 0 else { continue }
-                if textMetadata[base + 2] > 0.5,
-                   let region = scissor(textMetadata[base + 4], textMetadata[base + 5],
-                                        textMetadata[base + 6], textMetadata[base + 7],
+                let draw = textMetadata[drawIndex]
+                let firstIndex = Int(draw.firstIndex)
+                let indexCount = Int(draw.indexCount)
+                guard indexCount > 0,
+                      firstIndex <= textIndexCount,
+                      indexCount <= textIndexCount - firstIndex else { continue }
+                if draw.blurEnabled > 0.5 && inAppBlurEnabled,
+                   let region = scissor(draw.x, draw.y,
+                                        draw.width, draw.height,
                                         scaleX: scaleX, scaleY: scaleY) {
                     encoder?.endEncoding()
                     encoder = nil
                     guard applyBlur(commandBuffer: commandBuffer, region: region,
-                                    radius: textMetadata[base + 3],
+                                    radius: draw.blurRadius,
                                     scaleX: scaleX, scaleY: scaleY) else { return false }
                     let loadPass = MTLRenderPassDescriptor()
                     loadPass.colorAttachments[0].texture = scene
@@ -638,6 +688,7 @@ public func lyraSwiftMetalCreate(_ nativeWindow: UnsafeMutableRawPointer?,
 public func lyraMetalDestroy(_ opaqueRenderer: UnsafeMutableRawPointer?) {
     guard let opaqueRenderer else { return }
     let renderer = Unmanaged<LyraMetalRenderer>.fromOpaque(opaqueRenderer).takeRetainedValue()
+    renderer.drainInFlightFrames()
     renderer.view.removeFromSuperview()
     renderer.windowBlurView?.removeFromSuperview()
     if renderer.windowBlurView != nil {

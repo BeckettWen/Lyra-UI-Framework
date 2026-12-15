@@ -12,8 +12,10 @@ Tab::Tab(float x, float y, float width, float height, const std::string& text)
     underline.enabled = false;
 }
 
-TabLayout::TabLayout(float x, float y, float tabWidth, float tabHeight)
-    : m_x(x), m_y(y), m_tabWidth(tabWidth), m_tabHeight(tabHeight) {}
+TabLayout::TabLayout(float x, float y, float tabWidth, float tabHeight,
+                     TabOrientation orientation, TabIndicatorSide side)
+    : m_x(x), m_y(y), m_tabWidth(tabWidth), m_tabHeight(tabHeight),
+      m_orientation(orientation), m_indicatorSide(side) {}
 
 TabLayout::~TabLayout() {
     detach();
@@ -23,7 +25,10 @@ std::size_t TabLayout::addTab(const std::string& text) {
     const auto index = m_tabs.size();
     auto entry = std::make_unique<Entry>();
     entry->tab = std::make_unique<Tab>(
-        m_x + static_cast<float>(index) * m_tabWidth, m_y,
+        m_x + (m_orientation == TabOrientation::Horizontal
+                   ? static_cast<float>(index) * m_tabWidth : 0.0f),
+        m_y + (m_orientation == TabOrientation::Vertical
+                   ? static_cast<float>(index) * m_tabHeight : 0.0f),
         m_tabWidth, m_tabHeight, text);
     entry->tab->onClick = [this, index] { select(index); };
     m_tabs.push_back(std::move(entry));
@@ -112,10 +117,17 @@ const Tab* TabLayout::tab(std::size_t index) const {
     return index < m_tabs.size() ? m_tabs[index]->tab.get() : nullptr;
 }
 
-void TabLayout::setUnderlineFractions(float height, float horizontalInset) {
-    m_underlineHeight = std::isfinite(height) ? std::clamp(height, 0.0f, 1.0f) : 0.05f;
-    m_underlineInset = std::isfinite(horizontalInset)
-        ? std::clamp(horizontalInset, 0.0f, 0.5f) : 0.05f;
+void TabLayout::setUnderlineFractions(float thickness, float inset) {
+    m_underlineThickness = std::isfinite(thickness)
+        ? std::clamp(thickness, 0.0f, 1.0f) : 0.05f;
+    m_underlineInset = std::isfinite(inset)
+        ? std::clamp(inset, 0.0f, 0.5f) : 0.05f;
+    refresh();
+    notify();
+}
+
+void TabLayout::setIndicatorSide(TabIndicatorSide side) {
+    m_indicatorSide = side;
     refresh();
     notify();
 }
@@ -136,12 +148,25 @@ void TabLayout::refresh() {
         Entry& entry = *m_tabs[i];
         Tab& tab = *entry.tab;
         const bool active = m_selected == i;
-        const float inset = std::max(0.0f, tab.width) * m_underlineInset;
-        const float thickness = std::max(0.0f, tab.height) * m_underlineHeight;
-        tab.underline.x = tab.x + inset;
-        tab.underline.y = tab.y + tab.height - thickness;
-        tab.underline.width = std::max(0.0f, tab.width - 2.0f * inset);
-        tab.underline.height = thickness;
+        const bool vertical = m_orientation == TabOrientation::Vertical;
+        const float length = std::max(0.0f, vertical ? tab.height : tab.width);
+        const float depth = std::max(0.0f, vertical ? tab.width : tab.height);
+        const float inset = length * m_underlineInset;
+        const float thickness = depth * m_underlineThickness;
+        if (vertical) {
+            tab.underline.x = m_indicatorSide == TabIndicatorSide::Left
+                ? tab.x : tab.x + tab.width - thickness;
+            tab.underline.y = tab.y + inset;
+            tab.underline.width = thickness;
+            tab.underline.height = std::max(0.0f, length - 2.0f * inset);
+            tab.label.x = tab.x + (m_indicatorSide == TabIndicatorSide::Left
+                ? std::max(10.0f, thickness + 5.0f) : 10.0f);
+        } else {
+            tab.underline.x = tab.x + inset;
+            tab.underline.y = tab.y + tab.height - thickness;
+            tab.underline.width = std::max(0.0f, length - 2.0f * inset);
+            tab.underline.height = thickness;
+        }
         tab.underline.visible = tab.visible && active && thickness > 0.0f;
         tab.label.visible = tab.visible;
         tab.label.color = !tab.enabled

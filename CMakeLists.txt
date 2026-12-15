@@ -1,22 +1,40 @@
 cmake_minimum_required(VERSION 3.15)
 
-# The core Version.hpp header is the single source of truth for package
-# metadata and runtime version reporting. Fail during configure if incomplete.
-set(LYRA_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/lyra/core/Version.hpp")
-if(NOT EXISTS "${LYRA_VERSION_HEADER}")
-    message(FATAL_ERROR "Required version header is missing: ${LYRA_VERSION_HEADER}")
+# The root VERSION file is the single source of truth for package metadata and
+# runtime version reporting. CMake parses it and generates lyra/core/Version.hpp.
+set(LYRA_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+set(LYRA_VERSION_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/include/lyra/core/Version.hpp.in")
+if(NOT EXISTS "${LYRA_VERSION_FILE}")
+    message(FATAL_ERROR "Required version file is missing: ${LYRA_VERSION_FILE}")
 endif()
-file(READ "${LYRA_VERSION_HEADER}" LYRA_VERSION_HEADER_CONTENT)
-foreach(component MAJOR MINOR PATCH)
-    string(REGEX MATCH
-        "#define LYRA_VERSION_${component} +([0-9]+)"
-        version_match "${LYRA_VERSION_HEADER_CONTENT}")
-    if(NOT version_match)
-        message(FATAL_ERROR
-            "Version.hpp must define numeric LYRA_VERSION_${component}")
-    endif()
-    set(LYRA_VERSION_${component} "${CMAKE_MATCH_1}")
-endforeach()
+if(NOT EXISTS "${LYRA_VERSION_TEMPLATE}")
+    message(FATAL_ERROR "Required version header template is missing: ${LYRA_VERSION_TEMPLATE}")
+endif()
+file(READ "${LYRA_VERSION_FILE}" LYRA_VERSION_FILE_CONTENT)
+
+string(REGEX MATCH "(^|\n)PROJECT_NAME=([^\r\n]+)" _project_name_match "${LYRA_VERSION_FILE_CONTENT}")
+if(NOT _project_name_match)
+    message(FATAL_ERROR "VERSION must define PROJECT_NAME=<name>")
+endif()
+set(LYRA_PROJECT_NAME "${CMAKE_MATCH_2}")
+
+string(REGEX MATCH "(^|\n)VERSION=([0-9]+)\\.([0-9]+)\\.([0-9]+)" _version_match "${LYRA_VERSION_FILE_CONTENT}")
+if(NOT _version_match)
+    message(FATAL_ERROR "VERSION must define VERSION=<major>.<minor>.<patch>")
+endif()
+set(LYRA_VERSION_MAJOR "${CMAKE_MATCH_2}")
+set(LYRA_VERSION_MINOR "${CMAKE_MATCH_3}")
+set(LYRA_VERSION_PATCH "${CMAKE_MATCH_4}")
+
+string(REGEX MATCH "(^|\n)CODENAME=([^\r\n]+)" _codename_match "${LYRA_VERSION_FILE_CONTENT}")
+if(NOT _codename_match)
+    message(FATAL_ERROR "VERSION must define CODENAME=<codename>")
+endif()
+set(LYRA_VERSION_CODENAME "${CMAKE_MATCH_2}")
+
+set(LYRA_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+set(LYRA_VERSION_HEADER "${LYRA_GENERATED_INCLUDE_DIR}/lyra/core/Version.hpp")
+configure_file("${LYRA_VERSION_TEMPLATE}" "${LYRA_VERSION_HEADER}" @ONLY)
 
 project(Lyra VERSION "${LYRA_VERSION_MAJOR}.${LYRA_VERSION_MINOR}.${LYRA_VERSION_PATCH}"
         LANGUAGES CXX)
@@ -69,7 +87,8 @@ else()
 endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${LYRA_VERSION_HEADER}")
+    "${LYRA_VERSION_FILE}"
+    "${LYRA_VERSION_TEMPLATE}")
 
 # Lyra (Cloudsdale): Metal/Swift on macOS and Vulkan elsewhere.
 
@@ -97,7 +116,7 @@ endif()
 # Executable
 # ---------------------------------------------------------------------------
 set(LYRA_LIBRARY_SOURCES
-    include/lyra/core/Version.hpp
+    "${LYRA_VERSION_HEADER}"
     include/lyra/core/API_Portal.hpp
     include/lyra/core/RendererSignal.hpp
     include/lyra/core/Window.hpp
@@ -184,7 +203,9 @@ elseif(NOT LYRA_USE_METAL)
     set(LYRA_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Shaders")
 endif()
 
-target_include_directories(x19 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(x19 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${LYRA_GENERATED_INCLUDE_DIR})
 
 if(NOT LYRA_USE_METAL)
     target_compile_definitions(x19 PRIVATE
@@ -237,6 +258,7 @@ if(LYRA_BUILD_LIBRARY)
 
     target_include_directories(LyraLibrary PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${LYRA_GENERATED_INCLUDE_DIR}>
         $<INSTALL_INTERFACE:include>)
     target_compile_definitions(LyraLibrary PRIVATE FONT_PATH="${LYRA_FONT_FILE}")
     set_target_properties(LyraLibrary PROPERTIES
@@ -251,7 +273,9 @@ if(LYRA_BUILD_LIBRARY)
 
     install(TARGETS LyraLibrary ARCHIVE DESTINATION lib)
     install(DIRECTORY include/ DESTINATION include
-            PATTERN ".DS_Store" EXCLUDE)
+            PATTERN ".DS_Store" EXCLUDE
+            PATTERN "*.in" EXCLUDE)
+    install(FILES "${LYRA_VERSION_HEADER}" DESTINATION include/lyra/core)
     install(FILES packaging/swift/README.md DESTINATION .)
     install(FILES LICENSE DESTINATION .)
     if(LYRA_USE_METAL)
@@ -266,11 +290,13 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 include(CTest)
 if(BUILD_TESTING)
     add_executable(text_atlas_test
-        include/lyra/core/Version.hpp
+        "${LYRA_VERSION_HEADER}"
         src/components/Text.cpp
         tests/TextAtlasTest.cpp
     )
-    target_include_directories(text_atlas_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(text_atlas_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${LYRA_GENERATED_INCLUDE_DIR})
     target_link_libraries(text_atlas_test PRIVATE Freetype::Freetype)
     target_compile_definitions(text_atlas_test PRIVATE
         TEST_FONT_PATH="${LYRA_FONT_FILE}"
@@ -279,7 +305,7 @@ if(BUILD_TESTING)
 
     if(NOT APPLE)
         add_executable(mouse_dispatch_test
-            include/lyra/core/Version.hpp
+            "${LYRA_VERSION_HEADER}"
             src/core/Animation.cpp
             src/renderers/VulkanRenderer.cpp
             src/core/Texture.cpp
@@ -287,7 +313,9 @@ if(BUILD_TESTING)
             src/components/Rectangle.cpp
             tests/MouseDispatchTest.cpp
         )
-        target_include_directories(mouse_dispatch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_include_directories(mouse_dispatch_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${LYRA_GENERATED_INCLUDE_DIR})
         target_compile_definitions(mouse_dispatch_test PRIVATE LYRA_USE_VULKAN=1)
         target_link_libraries(mouse_dispatch_test PRIVATE
             Vulkan::Vulkan glfw Freetype::Freetype)
@@ -295,11 +323,13 @@ if(BUILD_TESTING)
     endif()
 
     add_executable(animation_test
-        include/lyra/core/Version.hpp
+        "${LYRA_VERSION_HEADER}"
         src/core/Animation.cpp
         tests/AnimationTest.cpp
     )
-    target_include_directories(animation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(animation_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${LYRA_GENERATED_INCLUDE_DIR})
     add_test(NAME animation_presets COMMAND animation_test)
 
     add_executable(textbox_test
@@ -343,7 +373,9 @@ if(BUILD_TESTING)
         src/core/Texture.cpp
         tests/MenuInputTest.cpp
     )
-    target_include_directories(menu_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(menu_input_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${LYRA_GENERATED_INCLUDE_DIR})
     target_link_libraries(menu_input_test PRIVATE glfw Freetype::Freetype)
     if(APPLE)
         target_sources(menu_input_test PRIVATE

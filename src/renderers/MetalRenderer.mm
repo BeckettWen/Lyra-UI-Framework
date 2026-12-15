@@ -32,7 +32,7 @@ extern "C" int32_t lyraMetalUploadGlyphAtlas(void*, const uint8_t*, int32_t,
                                              int32_t, int32_t);
 extern "C" int32_t lyraMetalRender(void*, const float*, const float*, int32_t,
                                     const float*, int32_t, const uint32_t*,
-                                    int32_t, const float*, int32_t,
+                                    int32_t, const void*, int32_t,
                                     int32_t, int32_t, int32_t, int32_t);
 extern "C" void* lyraSwiftMetalCreate(void*, int32_t, int32_t, int32_t,
                                       int32_t, const char*);
@@ -720,6 +720,7 @@ void MetalRenderer::syncRectangleBatch() {
 
 bool MetalRenderer::drawFrame() {
     if (!m_context) return false;
+    syncMenus();
     if (!m_needsRedraw && !hasActiveAnimations()) return true;
     if (!m_texturesUploaded) {
         std::cerr << "Metal renderer: call uploadTextures() after registering textures\n";
@@ -744,12 +745,12 @@ bool MetalRenderer::drawFrame() {
     buildTextBatch();
 
     m_textDrawMetadata.clear();
-    if (m_textDrawMetadata.capacity() < m_textDraws.size() * 8)
-        m_textDrawMetadata.reserve(m_textDraws.size() * 8);
+    if (m_textDrawMetadata.capacity() < m_textDraws.size())
+        m_textDrawMetadata.reserve(m_textDraws.size());
     for (const TextDraw& draw : m_textDraws) {
-        m_textDrawMetadata.insert(m_textDrawMetadata.end(), {
-            static_cast<float>(draw.firstIndex),
-            static_cast<float>(draw.indexCount),
+        m_textDrawMetadata.push_back(TextDrawDescriptor{
+            draw.firstIndex,
+            draw.indexCount,
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
             draw.blurEnabled ? 1.0f : 0.0f,
 #else
@@ -785,8 +786,21 @@ void MetalRenderer::framebufferResized(int fbWidth, int fbHeight,
 
 bool MetalRenderer::hasActiveAnimations() const {
     if (m_fbWidth <= 0 || m_fbHeight <= 0) return false;
-    for (const Rectangle* rectangle : m_rectangles)
-        if (rectangle && rectangle->animationActive()) return true;
+    auto isStaleMenuRectangle = [this](const Rectangle* rectangle) {
+        for (const MenuSnapshot& snapshot : m_menuSnapshots) {
+            if (!snapshot.menu || snapshot.revision == snapshot.menu->revision())
+                continue;
+            if (std::find(snapshot.rectangles.begin(), snapshot.rectangles.end(),
+                          rectangle) != snapshot.rectangles.end())
+                return true;
+        }
+        return false;
+    };
+    for (const Rectangle* rectangle : m_rectangles) {
+        if (rectangle && !isStaleMenuRectangle(rectangle) &&
+            rectangle->animationActive())
+            return true;
+    }
     for (const Menu* menu : m_menus)
         if (menu && menu->animationActive()) return true;
     return false;

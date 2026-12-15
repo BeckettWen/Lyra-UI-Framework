@@ -215,11 +215,14 @@ menu.setColorPalette({
 
 ### Tabs
 - `Tab` derives from `Rectangle` and adds a text label and a non-interactive
-  underline. `TabLayout` arranges tabs horizontally and shows the selected
-  tab's rectangle and text content. The first tab is selected initially.
-- `setUnderlineFractions(height, inset)` configures the underline thickness as
-  a fraction of tab height and the inset on each side as a fraction of tab
-  width (both default to 5%). `setTabEnabled()` disables a tab; if it was
+  indicator. `TabLayout` arranges tabs horizontally or vertically and shows
+  the selected tab's rectangle and text content. The first tab is selected
+  initially. Horizontal tabs have a bottom underline; vertical tabs have a
+  left or right indicator.
+- `setUnderlineFractions(thickness, inset)` configures the indicator thickness
+  as a fraction of tab height (horizontal) or width (vertical), and the inset
+  at each end as a fraction of its length (both default to 5%).
+  `setTabEnabled()` disables a tab; if it was
   selected, the first enabled tab is selected instead.
 - `attach(renderer)` registers the layout using the existing Metal or Vulkan
   rectangle and text APIs. `detach()` unregisters it and restores the content's
@@ -245,6 +248,16 @@ tabs.attach(renderer);
 tabs.detach();
 ```
 
+For vertical tabs, pass an orientation and optionally a side (left by default):
+
+```cpp
+TabLayout sidebar(30.0f, 40.0f, 120.0f, 40.0f,
+                  TabOrientation::Vertical, TabIndicatorSide::Right);
+sidebar.addTab("Overview");
+sidebar.addTab("Settings");
+sidebar.setIndicatorSide(TabIndicatorSide::Left); // May also change at runtime.
+```
+
 ## Repository layout
 
 ```
@@ -256,7 +269,7 @@ include/lyra/
     View.hpp                    # horizontal/vertical view containers and layout
     Renderer.hpp                # platform-selected renderer entry point
     RendererSignal.hpp          # unified pointer/content/redraw signals
-    Version.hpp                 # canonical project/version metadata
+    Version.hpp.in              # CMake template for generated lyra/core/Version.hpp
     API_Portal.hpp              # public API entry point
   components/                   # standard, user-facing UI components
     Rectangle.hpp               # rectangle widget, UVs, textures, and click
@@ -274,20 +287,21 @@ app/main.cpp                    # demo application
 Shaders/                        # GLSL and Metal shader sources
 Assets/                         # sample PPM textures
 tests/                          # component, engine, and renderer tests
+VERSION                         # canonical project name, version, and codename
 CMakeLists.txt                  # Metal/Swift on macOS; Vulkan elsewhere
 README.md                       # this file
 ```
 
 ## Version metadata
 
-`include/lyra/core/Version.hpp` is the single source of truth for the project name, semantic
-version, and codename. CMake reads its numeric version macros to configure the
-package version and fails configuration if the header or required macros are
-missing. The executable includes and uses the header for startup/window
-metadata; the Vulkan backend also uses it for Vulkan application metadata.
-The current values are **Lyra**, version **1.3.0**, codename **Wildwood**.
-Update the macros in `include/lyra/core/Version.hpp` to change the version; do not duplicate the
-version number in CMake or application source.
+`VERSION` at the repository root is the single source of truth for the project name, semantic
+version, and codename. CMake reads `VERSION` to configure the package version, generates
+`lyra/core/Version.hpp` from `include/lyra/core/Version.hpp.in` into the build/install include
+tree, and fails configuration if the file or required fields are missing. The executable includes
+and uses `lyra/core/Version.hpp` for startup/window metadata; the Vulkan backend also uses it for
+Vulkan application metadata. The current values are **Lyra**, version **1.3.1**, codename
+**Wildwood**. Update `VERSION` to change the version; do not duplicate the version number in CMake
+or application source.
 
 Legacy OpenGL sources under `Dependencies/` and `OptionalLibs/` remain on disk
 but are **not** part of the active CMake build.

@@ -13,6 +13,8 @@ class Window {
 public:
     Window();
     ~Window();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
 
     // Create a resizable GLFW window with GLFW_CLIENT_API = GLFW_NO_API.
     bool create(int width, int height, const char* title);

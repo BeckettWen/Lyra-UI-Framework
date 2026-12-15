@@ -24,6 +24,8 @@ class MetalRenderer {
 public:
     MetalRenderer() = default;
     ~MetalRenderer();
+    MetalRenderer(const MetalRenderer&) = delete;
+    MetalRenderer& operator=(const MetalRenderer&) = delete;
 
     bool init(GLFWwindow* window, int fbWidth, int fbHeight,
               int winWidth, int winHeight, const char* unusedShaderDir = nullptr);
@@ -95,9 +97,21 @@ private:
     std::vector<MenuSnapshot> m_menuSnapshots;
     std::vector<TextLabel*> m_textLabels;
     FontAtlas m_fontAtlas;
+    struct TextDrawDescriptor {
+        uint32_t firstIndex = 0;
+        uint32_t indexCount = 0;
+        float blurEnabled = 0.0f;
+        float blurRadius = 0.0f;
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+    static_assert(sizeof(TextDrawDescriptor) == 32,
+                  "TextDrawDescriptor must match Swift LyraTextDrawDescriptor layout");
     std::vector<float> m_rectangleVertices;
     std::vector<float> m_rectangleEffects;
-    std::vector<float> m_textDrawMetadata;
+    std::vector<TextDrawDescriptor> m_textDrawMetadata;
     std::vector<float> m_textVertices;
     std::vector<uint32_t> m_textIndices;
     std::vector<TextDraw> m_textDraws;
