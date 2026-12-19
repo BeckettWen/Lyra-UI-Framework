@@ -156,7 +156,8 @@ private:
     void buildTextBatch();
     bool detectBatchArrayModification();
     bool updateAnimations(float deltaSeconds);
-    void drawBatches(uint32_t imageIndex, uint32_t frameIndex);
+    bool frameUsesOffscreen() const;
+    void drawBatches(uint32_t imageIndex, uint32_t frameIndex, bool useOffscreen);
     void uploadFrameBuffers(uint32_t frameIndex);
     bool blurSceneBackdrop(VkCommandBuffer commandBuffer, float x, float y,
                            float width, float height, float radius);
@@ -351,7 +352,7 @@ private:
         std::vector<TextLabel*> labels;
     };
     std::vector<MenuSnapshot> m_menuSnapshots;
-    static constexpr size_t MAX_RECTANGLES = 64;
+    static constexpr size_t MAX_RECTANGLES = 4096;
 
     // texture manager (renderer-owned)
     TextureManager* m_textureManager = nullptr;

@@ -142,6 +142,8 @@ private:
     };
     std::vector<RectangleBatchSnapshot> m_cachedRectangleBatch;
     bool m_rectangleBatchDirty = true;
+    uint64_t m_rectangleRevision = 1;
+    uint64_t m_textRevision = 1;
     std::chrono::steady_clock::time_point m_lastFrameTime{};
     static constexpr uint32_t MAX_TEXT_GLYPHS = 4096;
 };

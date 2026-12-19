@@ -497,6 +497,7 @@ bool VulkanRenderer::createSwapchain() {
     m_swapchainFormat = surfaceFormat.format;
     m_swapchainExtent = extent;
     m_imagesInFlight.assign(imageCount2, VK_NULL_HANDLE);
+    m_swapchainImageInitialized.assign(imageCount2, false);
     m_renderFinishedSemaphores.assign(imageCount2, VK_NULL_HANDLE);
     VkSemaphoreCreateInfo presentSemaphoreInfo{};
     presentSemaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -2000,20 +2001,20 @@ void VulkanRenderer::buildTextBatch() {
                     {left, bottom, label.color[0], label.color[1], label.color[2], label.color[3], 0.0f, vBottom, static_cast<float>(glyph->layer)},
                 };
                 const uint32_t baseVertex = snapshot.vertexOffset + glyphCount * 4;
-                float* vertices =
-                    m_textVertexData.data() + static_cast<size_t>(baseVertex) * 9;
-                for (size_t corner = 0; corner < 4; ++corner)
-                    std::copy_n(corners[corner], 9, vertices + corner * 9);
                 if (writeIndices) {
-                    uint32_t* indices =
-                        m_textIndexData.data() + static_cast<size_t>(draw.firstIndex +
-                                                                     glyphCount * 6);
-                    indices[0] = baseVertex;
-                    indices[1] = baseVertex + 1;
-                    indices[2] = baseVertex + 2;
-                    indices[3] = baseVertex;
-                    indices[4] = baseVertex + 2;
-                    indices[5] = baseVertex + 3;
+                    for (size_t corner = 0; corner < 4; ++corner)
+                        m_textVertexData.insert(m_textVertexData.end(),
+                                                corners[corner], corners[corner] + 9);
+                    const uint32_t indices[6] = {
+                        baseVertex, baseVertex + 1, baseVertex + 2,
+                        baseVertex, baseVertex + 2, baseVertex + 3,
+                    };
+                    m_textIndexData.insert(m_textIndexData.end(), indices, indices + 6);
+                } else {
+                    float* vertices =
+                        m_textVertexData.data() + static_cast<size_t>(baseVertex) * 9;
+                    for (size_t corner = 0; corner < 4; ++corner)
+                        std::copy_n(corners[corner], 9, vertices + corner * 9);
                 }
                 if (draw.indexCount == 0) {
                     draw.x = left;
@@ -2040,8 +2041,8 @@ void VulkanRenderer::buildTextBatch() {
     if (topologyChanged) {
         m_cachedTextBatch.clear();
         m_cachedTextBatch.reserve(m_textLabels.size());
-        m_textVertexData.resize(MAX_TEXT_GLYPHS * 4 * 9);
-        m_textIndexData.resize(MAX_TEXT_GLYPHS * 6);
+        m_textVertexData.clear();
+        m_textIndexData.clear();
         uint32_t glyphOffset = 0;
         bool capacityWarningPrinted = false;
         for (const TextLabel* label : m_textLabels) {
@@ -2056,8 +2057,6 @@ void VulkanRenderer::buildTextBatch() {
             m_cachedTextBatch.push_back(std::move(snapshot));
         }
         m_textIndexCount = glyphOffset * 6;
-        m_textVertexData.resize(static_cast<size_t>(glyphOffset) * 4 * 9);
-        m_textIndexData.resize(static_cast<size_t>(m_textIndexCount));
         m_textBatchDirty = false;
         ++m_textRevision;
     } else {
@@ -2306,7 +2305,28 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
 }
 #endif
 
-void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
+bool VulkanRenderer::frameUsesOffscreen() const {
+#if !defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
+    return false;
+#elif defined(LYRA_ENABLE_MACOS_WINDOW_BLUR)
+    return true;
+#elif defined(LYRA_ENABLE_BACKDROP_BLUR)
+    for (const Rectangle* rectangle : m_rectangles) {
+        if (rectangle && rectangle->visible && rectangle->backdropBlurEnabled)
+            return true;
+    }
+    for (const TextDraw& draw : m_textDraws) {
+        if (draw.indexCount > 0 && draw.backdropBlurEnabled)
+            return true;
+    }
+    return false;
+#else
+    return false;
+#endif
+}
+
+void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
+                                 bool useOffscreen) {
     const FrameResources& frame = m_frames[frameIndex];
     VkCommandBuffer commandBuffer = frame.commandBuffer;
     VkCommandBufferBeginInfo beginInfo{};
@@ -2318,40 +2338,55 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
     }
 
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
-    transitionImage(commandBuffer, m_sceneImage,
-                    m_sceneImageInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                            : VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    m_sceneImageInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    m_sceneImageInitialized ? VK_ACCESS_SHADER_READ_BIT : 0,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    beginSceneRendering(commandBuffer, VK_ATTACHMENT_LOAD_OP_CLEAR);
+    if (useOffscreen) {
+        transitionImage(commandBuffer, m_sceneImage,
+                        m_sceneImageInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                : VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        m_sceneImageInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        m_sceneImageInitialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        beginSceneRendering(commandBuffer, VK_ATTACHMENT_LOAD_OP_CLEAR);
+    } else
 #else
-    VkRenderingAttachmentInfo directAttachment{};
-    directAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    directAttachment.imageView = m_swapchainImageViews[imageIndex];
-    directAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    directAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    directAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    directAttachment.clearValue.color = {{0.1f, 0.1f, 0.1f, 1.0f}};
-    VkRenderingInfo directRendering{};
-    directRendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    directRendering.renderArea = {{0, 0}, m_swapchainExtent};
-    directRendering.layerCount = 1;
-    directRendering.colorAttachmentCount = 1;
-    directRendering.pColorAttachments = &directAttachment;
-    vkCmdBeginRendering(commandBuffer, &directRendering);
-    VkViewport viewport{};
-    viewport.width = static_cast<float>(m_swapchainExtent.width);
-    viewport.height = static_cast<float>(m_swapchainExtent.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    VkRect2D fullScissor{{0, 0}, m_swapchainExtent};
-    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-    vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
+    (void)useOffscreen;
 #endif
+    {
+        const bool initialized = imageIndex < m_swapchainImageInitialized.size() &&
+                                 m_swapchainImageInitialized[imageIndex];
+        transitionImage(commandBuffer, m_swapchainImages[imageIndex],
+                        initialized ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                                    : VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        initialized ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        VkRenderingAttachmentInfo directAttachment{};
+        directAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        directAttachment.imageView = m_swapchainImageViews[imageIndex];
+        directAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        directAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        directAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        directAttachment.clearValue.color = {{0.1f, 0.1f, 0.1f, 1.0f}};
+        VkRenderingInfo directRendering{};
+        directRendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        directRendering.renderArea = {{0, 0}, m_swapchainExtent};
+        directRendering.layerCount = 1;
+        directRendering.colorAttachmentCount = 1;
+        directRendering.pColorAttachments = &directAttachment;
+        vkCmdBeginRendering(commandBuffer, &directRendering);
+        VkViewport viewport{};
+        viewport.width = static_cast<float>(m_swapchainExtent.width);
+        viewport.height = static_cast<float>(m_swapchainExtent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        VkRect2D fullScissor{{0, 0}, m_swapchainExtent};
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
+    }
 
     uint32_t visibleRectangleIndex = 0;
     for (size_t listIndex = 0; listIndex < m_rectangles.size();) {
@@ -2430,95 +2465,138 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex) {
         m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
         m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f,
     };
-    for (const TextDraw& textDraw : m_textDraws) {
+    bool textPipelineBound = false;
+    for (size_t drawIndex = 0; drawIndex < m_textDraws.size();) {
+        const TextDraw& textDraw = m_textDraws[drawIndex];
+        if (textDraw.indexCount == 0) {
+            ++drawIndex;
+            continue;
+        }
+        bool blurThisText = false;
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
-        if (textDraw.backdropBlurEnabled)
+        blurThisText = useOffscreen && textDraw.backdropBlurEnabled;
+        if (blurThisText) {
             blurSceneBackdrop(commandBuffer, textDraw.x, textDraw.y,
                               textDraw.width, textDraw.height,
                               textDraw.backdropBlurRadius);
+            textPipelineBound = false;
+        }
 #endif
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          m_textPipeline);
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                m_textPipelineLayout, 0, 1,
-                                &m_textDescriptorSet, 0, nullptr);
-        VkDeviceSize textVertexOffset = 0;
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.textVertexBuffer,
-                               &textVertexOffset);
-        vkCmdBindIndexBuffer(commandBuffer, frame.textIndexBuffer, 0,
-                             VK_INDEX_TYPE_UINT32);
-        vkCmdPushConstants(commandBuffer, m_textPipelineLayout,
-                           VK_SHADER_STAGE_VERTEX_BIT, 0,
-                           sizeof(textPushConstants), textPushConstants);
-        vkCmdDrawIndexed(commandBuffer, textDraw.indexCount, 1,
-                         textDraw.firstIndex, 0, 0);
+        const uint32_t firstIndex = textDraw.firstIndex;
+        uint32_t indexCount = textDraw.indexCount;
+        ++drawIndex;
+        if (!blurThisText) {
+            while (drawIndex < m_textDraws.size()) {
+                const TextDraw& next = m_textDraws[drawIndex];
+                if (next.indexCount == 0) {
+                    ++drawIndex;
+                    continue;
+                }
+                bool nextBlur = false;
+#if defined(LYRA_ENABLE_BACKDROP_BLUR)
+                nextBlur = useOffscreen && next.backdropBlurEnabled;
+#endif
+                if (nextBlur || next.firstIndex != firstIndex + indexCount)
+                    break;
+                indexCount += next.indexCount;
+                ++drawIndex;
+            }
+        }
+        if (!textPipelineBound) {
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              m_textPipeline);
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    m_textPipelineLayout, 0, 1,
+                                    &m_textDescriptorSet, 0, nullptr);
+            VkDeviceSize textVertexOffset = 0;
+            vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.textVertexBuffer,
+                                   &textVertexOffset);
+            vkCmdBindIndexBuffer(commandBuffer, frame.textIndexBuffer, 0,
+                                 VK_INDEX_TYPE_UINT32);
+            vkCmdPushConstants(commandBuffer, m_textPipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT, 0,
+                               sizeof(textPushConstants), textPushConstants);
+            textPipelineBound = true;
+        }
+        vkCmdDrawIndexed(commandBuffer, indexCount, 1, firstIndex, 0, 0);
     }
 
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
-    vkCmdEndRendering(commandBuffer);
-    transitionImage(commandBuffer, m_sceneImage,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK_ACCESS_SHADER_READ_BIT);
-    m_sceneImageInitialized = true;
+    if (useOffscreen) {
+        vkCmdEndRendering(commandBuffer);
+        transitionImage(commandBuffer, m_sceneImage,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_SHADER_READ_BIT);
+        m_sceneImageInitialized = true;
 
-    const VkImageLayout oldSwapchainLayout = m_swapchainImageInitialized[imageIndex]
-        ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
-    transitionImage(commandBuffer, m_swapchainImages[imageIndex],
-                    oldSwapchainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    m_swapchainImageInitialized[imageIndex]
-                        ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    VkRenderingAttachmentInfo presentAttachment{};
-    presentAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    presentAttachment.imageView = m_swapchainImageViews[imageIndex];
-    presentAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    presentAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    presentAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo presentRendering{};
-    presentRendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    presentRendering.renderArea = {{0, 0}, m_swapchainExtent};
-    presentRendering.layerCount = 1;
-    presentRendering.colorAttachmentCount = 1;
-    presentRendering.pColorAttachments = &presentAttachment;
-    vkCmdBeginRendering(commandBuffer, &presentRendering);
-    VkViewport presentViewport{};
-    presentViewport.width = static_cast<float>(m_swapchainExtent.width);
-    presentViewport.height = static_cast<float>(m_swapchainExtent.height);
-    presentViewport.minDepth = 0.0f;
-    presentViewport.maxDepth = 1.0f;
-    VkRect2D presentScissor{{0, 0}, m_swapchainExtent};
-    vkCmdSetViewport(commandBuffer, 0, 1, &presentViewport);
-    vkCmdSetScissor(commandBuffer, 0, 1, &presentScissor);
-    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      m_backdropPipeline);
-    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            m_backdropPipelineLayout, 0, 1,
-                            &m_sceneDescriptorSet, 0, nullptr);
-    struct CompositePush { float texelX, texelY, sigma, horizontal; } compositePush{
-        1.0f / static_cast<float>(m_swapchainExtent.width),
-        1.0f / static_cast<float>(m_swapchainExtent.height), 0.0f,
-        m_swapchainUsesPremultipliedAlpha ? 0.0f : -1.0f};
-    vkCmdPushConstants(commandBuffer, m_backdropPipelineLayout,
-                       VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(compositePush), &compositePush);
-    vkCmdDraw(commandBuffer, 3, 1, 0, 0);
-    vkCmdEndRendering(commandBuffer);
-    transitionImage(commandBuffer, m_swapchainImages[imageIndex],
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
-    m_swapchainImageInitialized[imageIndex] = true;
-#else
-    vkCmdEndRendering(commandBuffer);
+        const VkImageLayout oldSwapchainLayout = m_swapchainImageInitialized[imageIndex]
+            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
+        transitionImage(commandBuffer, m_swapchainImages[imageIndex],
+                        oldSwapchainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        m_swapchainImageInitialized[imageIndex]
+                            ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        VkRenderingAttachmentInfo presentAttachment{};
+        presentAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        presentAttachment.imageView = m_swapchainImageViews[imageIndex];
+        presentAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        presentAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        presentAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo presentRendering{};
+        presentRendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        presentRendering.renderArea = {{0, 0}, m_swapchainExtent};
+        presentRendering.layerCount = 1;
+        presentRendering.colorAttachmentCount = 1;
+        presentRendering.pColorAttachments = &presentAttachment;
+        vkCmdBeginRendering(commandBuffer, &presentRendering);
+        VkViewport presentViewport{};
+        presentViewport.width = static_cast<float>(m_swapchainExtent.width);
+        presentViewport.height = static_cast<float>(m_swapchainExtent.height);
+        presentViewport.minDepth = 0.0f;
+        presentViewport.maxDepth = 1.0f;
+        VkRect2D presentScissor{{0, 0}, m_swapchainExtent};
+        vkCmdSetViewport(commandBuffer, 0, 1, &presentViewport);
+        vkCmdSetScissor(commandBuffer, 0, 1, &presentScissor);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          m_backdropPipeline);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_backdropPipelineLayout, 0, 1,
+                                &m_sceneDescriptorSet, 0, nullptr);
+        struct CompositePush { float texelX, texelY, sigma, horizontal; } compositePush{
+            1.0f / static_cast<float>(m_swapchainExtent.width),
+            1.0f / static_cast<float>(m_swapchainExtent.height), 0.0f,
+            m_swapchainUsesPremultipliedAlpha ? 0.0f : -1.0f};
+        vkCmdPushConstants(commandBuffer, m_backdropPipelineLayout,
+                           VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(compositePush), &compositePush);
+        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+        vkCmdEndRendering(commandBuffer);
+        transitionImage(commandBuffer, m_swapchainImages[imageIndex],
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+        m_swapchainImageInitialized[imageIndex] = true;
+    } else
 #endif
+    {
+        vkCmdEndRendering(commandBuffer);
+        transitionImage(commandBuffer, m_swapchainImages[imageIndex],
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+        if (imageIndex < m_swapchainImageInitialized.size())
+            m_swapchainImageInitialized[imageIndex] = true;
+    }
 
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
         std::cerr << "Renderer: vkEndCommandBuffer failed\n";
@@ -2546,17 +2624,39 @@ bool VulkanRenderer::drawFrame() {
                                    UINT64_MAX);
     if (!checkValidationResult(res, "vkWaitForFences")) return false;
 
+    // Update animated positions and CPU-side batches first so we know whether
+    // this frame actually needs the shared offscreen blur attachments.
+    const auto frameTime = std::chrono::steady_clock::now();
+    float deltaSeconds = std::chrono::duration<float>(
+        frameTime - m_lastFrameTime).count();
+    m_lastFrameTime = frameTime;
+    deltaSeconds = std::clamp(deltaSeconds, 0.0f, 0.1f);
+    if (updateAnimations(deltaSeconds)) {
+        m_needsRedraw = true;
+        if (m_cursorInside) m_cursorModified = true;
+    }
+    processMouseMove();
+    syncMenus();
+    if (detectBatchArrayModification()) {
+        buildBatches();
+        m_batchesDirty = false;
+    }
+    buildTextBatch();
+    const bool useOffscreen = frameUsesOffscreen();
+
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
-    // The optional blur path currently shares offscreen attachments across
-    // frames. Serialize that configuration rather than racing their layouts.
-    for (uint32_t index = 0; index < MAX_FRAMES_IN_FLIGHT; ++index) {
-        if (index == frameIndex ||
-            m_frames[index].inFlightFence == VK_NULL_HANDLE)
-            continue;
-        res = vkWaitForFences(m_device, 1, &m_frames[index].inFlightFence,
-                              VK_TRUE, UINT64_MAX);
-        if (!checkValidationResult(res, "vkWaitForFences(offscreen)"))
-            return false;
+    // Only serialize in-flight frames when the shared offscreen attachments are
+    // actually used by this frame.
+    if (useOffscreen) {
+        for (uint32_t index = 0; index < MAX_FRAMES_IN_FLIGHT; ++index) {
+            if (index == frameIndex ||
+                m_frames[index].inFlightFence == VK_NULL_HANDLE)
+                continue;
+            res = vkWaitForFences(m_device, 1, &m_frames[index].inFlightFence,
+                                  VK_TRUE, UINT64_MAX);
+            if (!checkValidationResult(res, "vkWaitForFences(offscreen)"))
+                return false;
+        }
     }
 #endif
 
@@ -2591,26 +2691,8 @@ bool VulkanRenderer::drawFrame() {
     res = vkResetFences(m_device, 1, &frame.inFlightFence);
     if (!checkValidationResult(res, "vkResetFences")) return false;
 
-    // Update animated positions, detect any public geometry changes, and only
-    // rebuild the mapped rectangle batch when its source array changed.
-    const auto frameTime = std::chrono::steady_clock::now();
-    float deltaSeconds = std::chrono::duration<float>(
-        frameTime - m_lastFrameTime).count();
-    m_lastFrameTime = frameTime;
-    deltaSeconds = std::clamp(deltaSeconds, 0.0f, 0.1f);
-    if (updateAnimations(deltaSeconds)) {
-        m_needsRedraw = true;
-        if (m_cursorInside) m_cursorModified = true;
-    }
-    processMouseMove();
-    syncMenus();
-    if (detectBatchArrayModification()) {
-        buildBatches();
-        m_batchesDirty = false;
-    }
-    buildTextBatch();
     uploadFrameBuffers(frameIndex);
-    drawBatches(imageIndex, frameIndex);
+    drawBatches(imageIndex, frameIndex, useOffscreen);
 
     VkPipelineStageFlags waitStage =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;

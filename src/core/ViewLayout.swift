@@ -191,3 +191,34 @@ public func lyraViewGetComponentPosition(
     y.pointee = positionY
     return LyraViewStatus.success
 }
+
+@_cdecl("lyraViewGetComponentPositions")
+public func lyraViewGetComponentPositions(
+    _ opaque: UnsafeMutableRawPointer?,
+    _ viewID: UInt64,
+    _ outX: UnsafeMutablePointer<Float>?,
+    _ outY: UnsafeMutablePointer<Float>?,
+    _ count: Int32
+) -> Int32 {
+    guard let state = viewSpaceState(opaque),
+          let view = state.views[viewID],
+          count >= 0,
+          Int(count) == view.children.count else {
+        return LyraViewStatus.invalidHandle
+    }
+    if view.children.isEmpty { return LyraViewStatus.success }
+    guard let outX, let outY else { return LyraViewStatus.invalidHandle }
+
+    var positionX = view.bounds.x
+    var positionY = view.bounds.y
+    for (index, child) in view.children.enumerated() {
+        outX[index] = positionX
+        outY[index] = positionY
+        if view.orientation == 0 {
+            positionX += child.width
+        } else {
+            positionY += child.height
+        }
+    }
+    return LyraViewStatus.success
+}

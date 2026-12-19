@@ -21,6 +21,9 @@ extern "C" int32_t lyraViewRemoveComponent(void* space, uint64_t viewID,
 extern "C" int32_t lyraViewGetComponentPosition(void* space, uint64_t viewID,
                                                 uint64_t componentID,
                                                 float* x, float* y);
+extern "C" int32_t lyraViewGetComponentPositions(void* space, uint64_t viewID,
+                                                 float* outX, float* outY,
+                                                 int32_t count);
 #endif
 
 namespace {
@@ -159,16 +162,21 @@ bool View::remove(TextLabel& text) {
 
 void View::layoutComponents() {
 #if defined(LYRA_USE_METAL)
-    for (const LayoutItem& item : m_components) {
+    if (m_components.empty()) return;
+    std::vector<float> positionsX(m_components.size(), 0.0f);
+    std::vector<float> positionsY(m_components.size(), 0.0f);
+    if (lyraViewGetComponentPositions(
+            m_backendContext, m_backendID,
+            positionsX.data(), positionsY.data(),
+            static_cast<int32_t>(m_components.size())) != 0) {
+        std::cerr << "View: Swift layout backend could not compute component positions\n";
+        return;
+    }
+    for (std::size_t i = 0; i < m_components.size(); ++i) {
+        const LayoutItem& item = m_components[i];
+        const float x = positionsX[i];
+        const float y = positionsY[i];
         std::visit([&](auto* component) {
-            float x = 0.0f;
-            float y = 0.0f;
-            if (lyraViewGetComponentPosition(
-                    m_backendContext, m_backendID, componentID(component),
-                    &x, &y) != 0) {
-                std::cerr << "View: Swift layout backend could not locate a component\n";
-                return;
-            }
             using ComponentType = std::remove_pointer_t<decltype(component)>;
             component->x = x;
             if constexpr (std::is_same_v<ComponentType, Rectangle>)

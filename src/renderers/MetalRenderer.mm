@@ -31,8 +31,10 @@ extern "C" int32_t lyraMetalUploadTextures(void*, const uint8_t*, int32_t,
 extern "C" int32_t lyraMetalUploadGlyphAtlas(void*, const uint8_t*, int32_t,
                                              int32_t, int32_t);
 extern "C" int32_t lyraMetalRender(void*, const float*, const float*, int32_t,
+                                    uint64_t,
                                     const float*, int32_t, const uint32_t*,
                                     int32_t, const void*, int32_t,
+                                    uint64_t,
                                     int32_t, int32_t, int32_t, int32_t);
 extern "C" void* lyraSwiftMetalCreate(void*, int32_t, int32_t, int32_t,
                                       int32_t, const char*);
@@ -543,16 +545,18 @@ void MetalRenderer::buildTextBatch() {
                     {left, bottom, label.color[0], label.color[1], label.color[2], label.color[3], 0, uvBottom, static_cast<float>(glyph->layer)},
                 };
                 const uint32_t baseVertex = snapshot.vertexOffset + glyphCount * 4;
-                for (size_t corner = 0; corner < 4; ++corner)
-                    std::copy_n(vertices[corner], 9,
-                                m_textVertices.data() +
-                                    static_cast<size_t>(baseVertex + corner) * 9);
                 if (writeIndices) {
+                    for (size_t corner = 0; corner < 4; ++corner)
+                        m_textVertices.insert(m_textVertices.end(),
+                                              vertices[corner], vertices[corner] + 9);
                     const uint32_t indices[6] = {baseVertex, baseVertex + 1,
                         baseVertex + 2, baseVertex, baseVertex + 2, baseVertex + 3};
-                    std::copy_n(indices, 6,
-                                m_textIndices.data() + draw.firstIndex +
-                                    glyphCount * 6);
+                    m_textIndices.insert(m_textIndices.end(), indices, indices + 6);
+                } else {
+                    for (size_t corner = 0; corner < 4; ++corner)
+                        std::copy_n(vertices[corner], 9,
+                                    m_textVertices.data() +
+                                        static_cast<size_t>(baseVertex + corner) * 9);
                 }
 
                 if (draw.indexCount == 0) {
@@ -582,8 +586,8 @@ void MetalRenderer::buildTextBatch() {
         m_cachedTextBatch.reserve(m_textLabels.size());
         uint32_t glyphOffset = 0;
         bool capacityWarningPrinted = false;
-        m_textVertices.resize(MAX_TEXT_GLYPHS * 4 * 9);
-        m_textIndices.resize(MAX_TEXT_GLYPHS * 6);
+        m_textVertices.clear();
+        m_textIndices.clear();
         for (const TextLabel* label : m_textLabels) {
             TextBatchSnapshot snapshot;
             snapshot.label = label;
@@ -595,11 +599,11 @@ void MetalRenderer::buildTextBatch() {
             glyphOffset += snapshot.glyphCount;
             m_cachedTextBatch.push_back(std::move(snapshot));
         }
-        m_textVertices.resize(glyphOffset * 4 * 9);
-        m_textIndices.resize(glyphOffset * 6);
         m_textBatchDirty = false;
+        ++m_textRevision;
     } else {
         bool capacityWarningPrinted = false;
+        bool geometryChanged = false;
         for (size_t index = 0; index < m_textLabels.size(); ++index) {
             TextBatchSnapshot& snapshot = m_cachedTextBatch[index];
             const TextLabel& label = *m_textLabels[index];
@@ -607,9 +611,12 @@ void MetalRenderer::buildTextBatch() {
                 snapshot.baselineY != label.baselineY ||
                 snapshot.color != label.color ||
                 snapshot.blurEnabled != label.backdropBlurEnabled ||
-                snapshot.blurRadius != label.backdropBlurRadius)
+                snapshot.blurRadius != label.backdropBlurRadius) {
                 updateLabel(snapshot, false, &capacityWarningPrinted);
+                geometryChanged = true;
+            }
         }
+        if (geometryChanged) ++m_textRevision;
     }
     for (const TextBatchSnapshot& snapshot : m_cachedTextBatch) {
         if (snapshot.draw.indexCount > 0)
@@ -676,9 +683,11 @@ void MetalRenderer::syncRectangleBatch() {
                 rectangle->width, rectangle->height});
         }
         m_rectangleBatchDirty = false;
+        ++m_rectangleRevision;
         return;
     }
 
+    bool geometryChanged = false;
     for (size_t index = 0; index < m_rectangles.size(); ++index) {
         const Rectangle* rectangle = m_rectangles[index];
         RectangleBatchSnapshot& cached = m_cachedRectangleBatch[index];
@@ -715,7 +724,9 @@ void MetalRenderer::syncRectangleBatch() {
         m_rectangleEffects[effectOffset + 3] = rectangle->y;
         m_rectangleEffects[effectOffset + 4] = rectangle->width;
         m_rectangleEffects[effectOffset + 5] = rectangle->height;
+        geometryChanged = true;
     }
+    if (geometryChanged) ++m_rectangleRevision;
 }
 
 bool MetalRenderer::drawFrame() {
@@ -763,12 +774,14 @@ bool MetalRenderer::drawFrame() {
         m_context, m_rectangleVertices.empty() ? nullptr : m_rectangleVertices.data(),
         m_rectangleEffects.empty() ? nullptr : m_rectangleEffects.data(),
         static_cast<int32_t>(m_rectangleEffects.size() / 6),
+        m_rectangleRevision,
         m_textVertices.empty() ? nullptr : m_textVertices.data(),
         static_cast<int32_t>(m_textVertices.size() / 9),
         m_textIndices.empty() ? nullptr : m_textIndices.data(),
         static_cast<int32_t>(m_textIndices.size()),
         m_textDrawMetadata.empty() ? nullptr : m_textDrawMetadata.data(),
         static_cast<int32_t>(m_textDraws.size()),
+        m_textRevision,
         m_fbWidth, m_fbHeight, m_winWidth, m_winHeight) != 0;
     if (rendered) m_needsRedraw = false;
     return rendered;

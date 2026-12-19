@@ -45,10 +45,13 @@ private final class LyraFrameResources {
     var rectangleVertexCapacity = 0
     var rectangleIndices: MTLBuffer?
     var rectangleIndexCapacity = 0
+    var populatedRectangleCount = 0
+    var rectangleRevision: UInt64 = 0
     var textVertices: MTLBuffer?
     var textVertexCapacity = 0
     var textIndices: MTLBuffer?
     var textIndexCapacity = 0
+    var textRevision: UInt64 = 0
 }
 
 private final class LyraMetalRenderer {
@@ -283,7 +286,8 @@ private final class LyraMetalRenderer {
         let size = view.metalLayer.drawableSize
         let targetW = max(width > 0 ? width : Int(size.width), 1)
         let targetH = max(height > 0 ? height : Int(size.height), 1)
-        guard targetW != targetWidth || targetH != targetHeight else { return true }
+        guard targetW != targetWidth || targetH != targetHeight ||
+              scene == nil || blurScratch == nil || blurred == nil else { return true }
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: view.metalLayer.pixelFormat, width: targetW,
@@ -305,7 +309,8 @@ private final class LyraMetalRenderer {
 
     private func ensureBuffer(_ buffer: inout MTLBuffer?,
                               capacity: inout Int,
-                              byteCount: Int) -> Bool {
+                              byteCount: Int,
+                              reallocated: inout Bool) -> Bool {
         guard byteCount >= 0 else { return false }
         guard byteCount > capacity else { return true }
         var newCapacity = 256
@@ -322,6 +327,7 @@ private final class LyraMetalRenderer {
         }
         buffer = newBuffer
         capacity = newCapacity
+        reallocated = true
         return true
     }
 
@@ -365,7 +371,7 @@ private final class LyraMetalRenderer {
                             scissorRect: MTLScissorRect) -> Bool {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = destination
-        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             return false
@@ -438,9 +444,11 @@ private final class LyraMetalRenderer {
 
     func render(rectangleVertices: UnsafeRawPointer?,
                 rectangleEffects: UnsafeRawPointer?, rectangleCount: Int,
+                rectangleRevision: UInt64,
                 textVertices: UnsafeRawPointer?, textVertexCount: Int,
                 textIndices: UnsafeRawPointer?, textIndexCount: Int,
                 textDraws: UnsafeRawPointer?, textDrawCount: Int,
+                textRevision: UInt64,
                 framebufferWidth: Int, framebufferHeight: Int,
                 windowWidth: Int, windowHeight: Int) -> Bool {
         guard rectangleCount >= 0,
@@ -450,9 +458,43 @@ private final class LyraMetalRenderer {
               (rectangleCount == 0 || (rectangleVertices != nil && rectangleEffects != nil)),
               (textVertexCount == 0 || textVertices != nil),
               (textIndexCount == 0 || textIndices != nil),
-              (textDrawCount == 0 || textDraws != nil),
-              ensureTargets(width: framebufferWidth, height: framebufferHeight),
-              let scene else { return false }
+              (textDrawCount == 0 || textDraws != nil) else { return false }
+
+        let effects = rectangleCount > 0
+            ? UnsafeBufferPointer(start: rectangleEffects!.assumingMemoryBound(to: Float.self),
+                                  count: rectangleCount * 6)
+            : UnsafeBufferPointer<Float>(start: nil, count: 0)
+        let textMetadata = textDrawCount > 0
+            ? UnsafeBufferPointer(start: textDraws!.assumingMemoryBound(to: LyraTextDrawDescriptor.self),
+                                  count: textDrawCount)
+            : UnsafeBufferPointer<LyraTextDrawDescriptor>(start: nil, count: 0)
+
+        var frameUsesBlur = false
+        if inAppBlurEnabled {
+            for index in 0..<rectangleCount {
+                if effects[index * 6] > 0.5 {
+                    frameUsesBlur = true
+                    break
+                }
+            }
+            if !frameUsesBlur {
+                for index in 0..<textDrawCount {
+                    if textMetadata[index].blurEnabled > 0.5 {
+                        frameUsesBlur = true
+                        break
+                    }
+                }
+            }
+        }
+
+        if frameUsesBlur {
+            guard ensureTargets(width: framebufferWidth, height: framebufferHeight),
+                  scene != nil else { return false }
+        } else {
+            let size = view.metalLayer.drawableSize
+            targetWidth = max(framebufferWidth > 0 ? framebufferWidth : Int(size.width), 1)
+            targetHeight = max(framebufferHeight > 0 ? framebufferHeight : Int(size.height), 1)
+        }
 
         inFlightFrames.wait()
         var committed = false
@@ -481,28 +523,42 @@ private final class LyraMetalRenderer {
               !textFloatsOverflow, !textVBytesOverflow, !textIBytesOverflow else {
             return false
         }
+
+        var rectVertexReallocated = false
+        var rectIndexReallocated = false
+        var textVertexReallocated = false
+        var textIndexReallocated = false
         guard ensureBuffer(&frame.rectangleVertices,
                            capacity: &frame.rectangleVertexCapacity,
-                           byteCount: rectangleVertexBytes),
+                           byteCount: rectangleVertexBytes,
+                           reallocated: &rectVertexReallocated),
               ensureBuffer(&frame.rectangleIndices,
                            capacity: &frame.rectangleIndexCapacity,
-                           byteCount: rectangleIndexBytes),
+                           byteCount: rectangleIndexBytes,
+                           reallocated: &rectIndexReallocated),
               ensureBuffer(&frame.textVertices,
                            capacity: &frame.textVertexCapacity,
-                           byteCount: textVertexBytes),
+                           byteCount: textVertexBytes,
+                           reallocated: &textVertexReallocated),
               ensureBuffer(&frame.textIndices,
                            capacity: &frame.textIndexCapacity,
-                           byteCount: textIndexBytes),
-              copy(rectangleVertices, byteCount: rectangleVertexBytes,
-                   to: frame.rectangleVertices),
-              copy(textVertices, byteCount: textVertexBytes, to: frame.textVertices),
-              copy(textIndices, byteCount: textIndexBytes, to: frame.textIndices) else {
+                           byteCount: textIndexBytes,
+                           reallocated: &textIndexReallocated) else {
             return false
         }
 
-        if rectangleCount > 0, let rectangleIndexBuffer = frame.rectangleIndices {
+        if rectVertexReallocated || frame.rectangleRevision != rectangleRevision {
+            guard copy(rectangleVertices, byteCount: rectangleVertexBytes,
+                       to: frame.rectangleVertices) else { return false }
+            frame.rectangleRevision = rectangleRevision
+        }
+        if rectIndexReallocated {
+            frame.populatedRectangleCount = 0
+        }
+        if rectangleCount > frame.populatedRectangleCount,
+           let rectangleIndexBuffer = frame.rectangleIndices {
             let indices = rectangleIndexBuffer.contents().assumingMemoryBound(to: UInt32.self)
-            for rectangle in 0..<rectangleCount {
+            for rectangle in frame.populatedRectangleCount..<rectangleCount {
                 let vertex = UInt32(rectangle * 4)
                 let index = rectangle * 6
                 indices[index + 0] = vertex
@@ -512,6 +568,15 @@ private final class LyraMetalRenderer {
                 indices[index + 4] = vertex + 2
                 indices[index + 5] = vertex + 3
             }
+            frame.populatedRectangleCount = rectangleCount
+        }
+        if textVertexReallocated || textIndexReallocated ||
+           frame.textRevision != textRevision {
+            guard copy(textVertices, byteCount: textVertexBytes, to: frame.textVertices),
+                  copy(textIndices, byteCount: textIndexBytes, to: frame.textIndices) else {
+                return false
+            }
+            frame.textRevision = textRevision
         }
 
         commandBuffer.addCompletedHandler { [inFlightFrames] _ in
@@ -520,17 +585,10 @@ private final class LyraMetalRenderer {
 
         let scaleX = Float(targetWidth) / Float(max(windowWidth, 1))
         let scaleY = Float(targetHeight) / Float(max(windowHeight, 1))
-        let effects = rectangleCount > 0
-            ? UnsafeBufferPointer(start: rectangleEffects!.assumingMemoryBound(to: Float.self),
-                                  count: rectangleCount * 6)
-            : UnsafeBufferPointer<Float>(start: nil, count: 0)
-        let textMetadata = textDrawCount > 0
-            ? UnsafeBufferPointer(start: textDraws!.assumingMemoryBound(to: LyraTextDrawDescriptor.self),
-                                  count: textDrawCount)
-            : UnsafeBufferPointer<LyraTextDrawDescriptor>(start: nil, count: 0)
+        let renderTarget: MTLTexture = frameUsesBlur ? scene! : drawable.texture
 
         let scenePass = MTLRenderPassDescriptor()
-        scenePass.colorAttachments[0].texture = scene
+        scenePass.colorAttachments[0].texture = renderTarget
         scenePass.colorAttachments[0].loadAction = .clear
         scenePass.colorAttachments[0].storeAction = .store
         scenePass.colorAttachments[0].clearColor = drawableClearColor
@@ -545,6 +603,7 @@ private final class LyraMetalRenderer {
         var viewportUniforms = LyraViewportUniforms(width: Float(max(windowWidth, 1)),
                                                      height: Float(max(windowHeight, 1)))
 
+        var rectanglePipelineBound = false
         var rectangleIndex = 0
         while rectangleIndex < rectangleCount {
             let effectOffset = rectangleIndex * 6
@@ -555,11 +614,12 @@ private final class LyraMetalRenderer {
                                     scaleX: scaleX, scaleY: scaleY) {
                 encoder?.endEncoding()
                 encoder = nil
+                rectanglePipelineBound = false
                 guard applyBlur(commandBuffer: commandBuffer, region: region,
                                 radius: effects[effectOffset + 1],
                                 scaleX: scaleX, scaleY: scaleY) else { return false }
                 let loadPass = MTLRenderPassDescriptor()
-                loadPass.colorAttachments[0].texture = scene
+                loadPass.colorAttachments[0].texture = renderTarget
                 loadPass.colorAttachments[0].loadAction = .load
                 loadPass.colorAttachments[0].storeAction = .store
                 guard let nextEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: loadPass) else {
@@ -586,14 +646,17 @@ private final class LyraMetalRenderer {
             guard runCount > 0,
                   let rectangleVertexBuffer = frame.rectangleVertices,
                   let rectangleIndexBuffer = frame.rectangleIndices else { return false }
-            encoder?.setRenderPipelineState(rectanglePipeline)
-            encoder?.setVertexBuffer(rectangleVertexBuffer, offset: 0, index: 0)
-            encoder?.setVertexBytes(&viewportUniforms,
-                                    length: MemoryLayout<LyraViewportUniforms>.stride,
-                                    index: 1)
-            if let textureArray {
-                encoder?.setFragmentTexture(textureArray, index: 0)
-                encoder?.setFragmentSamplerState(sampler, index: 0)
+            if !rectanglePipelineBound {
+                encoder?.setRenderPipelineState(rectanglePipeline)
+                encoder?.setVertexBuffer(rectangleVertexBuffer, offset: 0, index: 0)
+                encoder?.setVertexBytes(&viewportUniforms,
+                                        length: MemoryLayout<LyraViewportUniforms>.stride,
+                                        index: 1)
+                if let textureArray {
+                    encoder?.setFragmentTexture(textureArray, index: 0)
+                    encoder?.setFragmentSamplerState(sampler, index: 0)
+                }
+                rectanglePipelineBound = true
             }
             encoder?.drawIndexedPrimitives(
                 type: .triangle, indexCount: runCount * 6, indexType: .uint32,
@@ -604,24 +667,31 @@ private final class LyraMetalRenderer {
         if textDrawCount > 0, let textVertexBuffer = frame.textVertices,
            let textIndexBuffer = frame.textIndices,
            let glyphArray {
-            for drawIndex in 0..<textDrawCount {
+            var textPipelineBound = false
+            var drawIndex = 0
+            while drawIndex < textDrawCount {
                 let draw = textMetadata[drawIndex]
                 let firstIndex = Int(draw.firstIndex)
-                let indexCount = Int(draw.indexCount)
+                var indexCount = Int(draw.indexCount)
                 guard indexCount > 0,
                       firstIndex <= textIndexCount,
-                      indexCount <= textIndexCount - firstIndex else { continue }
-                if draw.blurEnabled > 0.5 && inAppBlurEnabled,
+                      indexCount <= textIndexCount - firstIndex else {
+                    drawIndex += 1
+                    continue
+                }
+                let blurEnabled = draw.blurEnabled > 0.5 && inAppBlurEnabled
+                if blurEnabled,
                    let region = scissor(draw.x, draw.y,
                                         draw.width, draw.height,
                                         scaleX: scaleX, scaleY: scaleY) {
                     encoder?.endEncoding()
                     encoder = nil
+                    textPipelineBound = false
                     guard applyBlur(commandBuffer: commandBuffer, region: region,
                                     radius: draw.blurRadius,
                                     scaleX: scaleX, scaleY: scaleY) else { return false }
                     let loadPass = MTLRenderPassDescriptor()
-                    loadPass.colorAttachments[0].texture = scene
+                    loadPass.colorAttachments[0].texture = renderTarget
                     loadPass.colorAttachments[0].loadAction = .load
                     loadPass.colorAttachments[0].storeAction = .store
                     guard let nextEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: loadPass) else {
@@ -633,13 +703,38 @@ private final class LyraMetalRenderer {
                                                      height: Double(targetHeight),
                                                      znear: 0, zfar: 1))
                 }
-                encoder?.setRenderPipelineState(textPipeline)
-                encoder?.setVertexBuffer(textVertexBuffer, offset: 0, index: 0)
-                encoder?.setVertexBytes(&viewportUniforms,
-                                        length: MemoryLayout<LyraViewportUniforms>.stride,
-                                        index: 1)
-                encoder?.setFragmentTexture(glyphArray, index: 0)
-                encoder?.setFragmentSamplerState(sampler, index: 0)
+
+                drawIndex += 1
+                if !blurEnabled {
+                    while drawIndex < textDrawCount {
+                        let next = textMetadata[drawIndex]
+                        let nextBlur = next.blurEnabled > 0.5 && inAppBlurEnabled
+                        if nextBlur { break }
+                        let nextFirst = Int(next.firstIndex)
+                        let nextCount = Int(next.indexCount)
+                        if nextCount == 0 {
+                            drawIndex += 1
+                            continue
+                        }
+                        guard nextFirst == firstIndex + indexCount,
+                              nextCount <= textIndexCount - nextFirst else {
+                            break
+                        }
+                        indexCount += nextCount
+                        drawIndex += 1
+                    }
+                }
+
+                if !textPipelineBound {
+                    encoder?.setRenderPipelineState(textPipeline)
+                    encoder?.setVertexBuffer(textVertexBuffer, offset: 0, index: 0)
+                    encoder?.setVertexBytes(&viewportUniforms,
+                                            length: MemoryLayout<LyraViewportUniforms>.stride,
+                                            index: 1)
+                    encoder?.setFragmentTexture(glyphArray, index: 0)
+                    encoder?.setFragmentSamplerState(sampler, index: 0)
+                    textPipelineBound = true
+                }
                 encoder?.drawIndexedPrimitives(
                     type: .triangle, indexCount: indexCount, indexType: .uint32,
                     indexBuffer: textIndexBuffer,
@@ -648,19 +743,21 @@ private final class LyraMetalRenderer {
         }
         encoder?.endEncoding()
 
-        let drawablePass = MTLRenderPassDescriptor()
-        drawablePass.colorAttachments[0].texture = drawable.texture
-        drawablePass.colorAttachments[0].loadAction = .clear
-        drawablePass.colorAttachments[0].storeAction = .store
-        drawablePass.colorAttachments[0].clearColor = drawableClearColor
-        guard let drawableEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: drawablePass) else {
-            return false
+        if frameUsesBlur, let scene {
+            let drawablePass = MTLRenderPassDescriptor()
+            drawablePass.colorAttachments[0].texture = drawable.texture
+            drawablePass.colorAttachments[0].loadAction = .clear
+            drawablePass.colorAttachments[0].storeAction = .store
+            drawablePass.colorAttachments[0].clearColor = drawableClearColor
+            guard let drawableEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: drawablePass) else {
+                return false
+            }
+            drawableEncoder.setRenderPipelineState(copyPipeline)
+            drawableEncoder.setFragmentTexture(scene, index: 0)
+            drawableEncoder.setFragmentSamplerState(sampler, index: 0)
+            drawableEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            drawableEncoder.endEncoding()
         }
-        drawableEncoder.setRenderPipelineState(copyPipeline)
-        drawableEncoder.setFragmentTexture(scene, index: 0)
-        drawableEncoder.setFragmentSamplerState(sampler, index: 0)
-        drawableEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        drawableEncoder.endEncoding()
         commandBuffer.present(drawable)
         committed = true
         commandBuffer.commit()
@@ -739,12 +836,14 @@ public func lyraMetalRender(_ opaqueRenderer: UnsafeMutableRawPointer?,
                             _ rectangleVertices: UnsafeRawPointer?,
                             _ rectangleEffects: UnsafeRawPointer?,
                             _ rectangleCount: Int32,
+                            _ rectangleRevision: UInt64,
                             _ textVertices: UnsafeRawPointer?,
                             _ textVertexCount: Int32,
                             _ textIndices: UnsafeRawPointer?,
                             _ textIndexCount: Int32,
                             _ textDraws: UnsafeRawPointer?,
                             _ textDrawCount: Int32,
+                            _ textRevision: UInt64,
                             _ framebufferWidth: Int32, _ framebufferHeight: Int32,
                             _ windowWidth: Int32, _ windowHeight: Int32) -> Int32 {
     guard let opaqueRenderer else { return 0 }
@@ -753,12 +852,14 @@ public func lyraMetalRender(_ opaqueRenderer: UnsafeMutableRawPointer?,
         rectangleVertices: rectangleVertices,
         rectangleEffects: rectangleEffects,
         rectangleCount: Int(rectangleCount),
+        rectangleRevision: rectangleRevision,
         textVertices: textVertices,
         textVertexCount: Int(textVertexCount),
         textIndices: textIndices,
         textIndexCount: Int(textIndexCount),
         textDraws: textDraws,
         textDrawCount: Int(textDrawCount),
+        textRevision: textRevision,
         framebufferWidth: Int(framebufferWidth),
         framebufferHeight: Int(framebufferHeight),
         windowWidth: Int(windowWidth),

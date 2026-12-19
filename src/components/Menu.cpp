@@ -225,7 +225,8 @@ void Menu::updateVisualGeometry() {
         item.spacingBelow.visible =
             shown && item.visible && lineSpacing > 0.0f;
         item.spacingBelow.textureLayer = -1;
-        item.label.text = item.text;
+        if (item.label.text != item.text)
+            item.label.text = item.text;
         item.label.x = x + textPadding;
         item.label.baselineY = itemY + rowHeight * 0.67f;
         item.label.scale = textScale;
@@ -319,6 +320,9 @@ bool Menu::pointerMove(double px, double py) {
             return true;
         }
     }
+    const auto previousHovered = m_hovered;
+    const auto previousSuppressed = m_hoverSuppressed;
+    const auto previousOpenSubmenu = m_openSubmenu;
     for (std::size_t index = 0; index < m_items.size(); ++index) {
         Item& item = m_items[index];
         if (!covers(item.background, px, py)) continue;
@@ -326,24 +330,36 @@ bool Menu::pointerMove(double px, double py) {
             m_hoverSuppressed.reset();
         if (!item.background.enabled) {
             m_hovered.reset();
-            if (!m_submenuPinned) hideSubmenu();
-            updateVisualGeometry();
+            if (!m_submenuPinned && m_openSubmenu) hideSubmenu();
+            if (m_hovered != previousHovered ||
+                m_hoverSuppressed != previousSuppressed ||
+                m_openSubmenu != previousOpenSubmenu) {
+                updateVisualGeometry();
+            }
             return true;
         }
         m_hovered = index;
         if (item.submenu && m_hoverSuppressed != index &&
             (!m_submenuPinned || m_openSubmenu == index)) {
             if (m_openSubmenu != index) showSubmenu(index, false);
-        } else if (!m_submenuPinned) {
+        } else if (!m_submenuPinned && m_openSubmenu) {
             hideSubmenu();
         }
-        updateVisualGeometry();
+        if (m_hovered != previousHovered ||
+            m_hoverSuppressed != previousSuppressed ||
+            m_openSubmenu != previousOpenSubmenu) {
+            updateVisualGeometry();
+        }
         return true;
     }
     m_hovered.reset();
     m_hoverSuppressed.reset();
-    if (!m_submenuPinned) hideSubmenu();
-    updateVisualGeometry();
+    if (!m_submenuPinned && m_openSubmenu) hideSubmenu();
+    if (m_hovered != previousHovered ||
+        m_hoverSuppressed != previousSuppressed ||
+        m_openSubmenu != previousOpenSubmenu) {
+        updateVisualGeometry();
+    }
     return m_parent && m_backButton.contains(px, py);
 }
 
@@ -352,12 +368,13 @@ bool Menu::handlePointerMove(double px, double py) {
 }
 
 void Menu::clearHover() {
+    if (!m_hovered && !m_hoverSuppressed && !m_openSubmenu) return;
     m_hovered.reset();
     m_hoverSuppressed.reset();
     if (m_openSubmenu && *m_openSubmenu < m_items.size()) {
         if (auto& child = m_items[*m_openSubmenu].submenu) child->clearHover();
     }
-    if (!m_submenuPinned) hideSubmenu();
+    if (!m_submenuPinned && m_openSubmenu) hideSubmenu();
     updateVisualGeometry();
 }
 
