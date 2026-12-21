@@ -1,10 +1,16 @@
+#include "Lyra.hpp"
 #include "lyra/components/Menu.hpp"
 #include "lyra/components/Tab.hpp"
-#include "lyra/core/Renderer.hpp"
 #include "lyra/components/TextBox.hpp"
 
 #include <cassert>
 #include <type_traits>
+
+#if defined(LYRA_USE_VULKAN)
+static_assert(std::is_same_v<Renderer, VulkanRenderer>);
+#else
+static_assert(std::is_same_v<Renderer, MetalRenderer>);
+#endif
 
 static_assert(!std::is_copy_constructible_v<Renderer>,
               "Renderer must not be copy-constructible");
@@ -46,6 +52,27 @@ int main() {
     renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 405.0, 15.0);
     renderer.dispatchKey(GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
     assert(calls == 2);
+
+    renderer.dispatchChar('A');
+    assert(textBox.focused() && textBox.label.text == "A");
+    textBox.visible = false;
+    renderer.dispatchChar('B');
+    renderer.dispatchKey(GLFW_KEY_BACKSPACE, 0, GLFW_PRESS, 0);
+    assert(!textBox.focused() && textBox.label.text == "A");
+    textBox.refresh();
+    textBox.visible = true;
+    textBox.refresh();
+    assert(!textBox.focused());
+
+    renderer.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, 405.0, 15.0);
+    assert(textBox.focused());
+    textBox.enabled = false;
+    textBox.refresh();
+    renderer.dispatchChar('B');
+    renderer.dispatchKey(GLFW_KEY_BACKSPACE, 0, GLFW_PRESS, 0);
+    assert(!textBox.focused() && textBox.label.text == "A");
+    textBox.enabled = true;
+    assert(!textBox.focused());
 
     renderer.framebufferResized(800, 600, 800, 600);
     menu.removeSubmenu(0);

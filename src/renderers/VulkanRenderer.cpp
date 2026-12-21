@@ -127,6 +127,10 @@ bool VulkanRenderer::init(GLFWwindow* window, int fbWidth, int fbHeight,
         std::cerr << "Renderer: createDescriptorResources failed\n";
         return false;
     }
+    if (!uploadTextures()) {
+        std::cerr << "Renderer: initial texture upload failed\n";
+        return false;
+    }
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
     if (!createBackdropBlurResources()) {
         std::cerr << "Renderer: createBackdropBlurResources failed\n";
@@ -242,7 +246,6 @@ void VulkanRenderer::cleanup() {
     m_physicalDevice = VK_NULL_HANDLE;
     m_graphicsQueue = VK_NULL_HANDLE;
     m_valid = false;
-    m_texturesUploaded = false;
 }
 
 void VulkanRenderer::cleanupSwapchain() {
@@ -593,28 +596,6 @@ bool VulkanRenderer::createDescriptorResources() {
 
     // Descriptor will be updated once textures are uploaded (imageView +
     // sampler from TextureManager).
-    return true;
-}
-
-bool VulkanRenderer::updateDescriptorSet() {
-    if (m_descriptorSet == VK_NULL_HANDLE || !m_texturesUploaded) return false;
-    if (!m_textureManager->hasTextures()) return true;  // no textures, no update needed
-
-    VkDescriptorImageInfo imgInfo{};
-    imgInfo.sampler = m_textureManager->sampler();
-    imgInfo.imageView = m_textureManager->imageView();
-    imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = m_descriptorSet;
-    write.dstBinding = 0;
-    write.dstArrayElement = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &imgInfo;
-
-    vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
     return true;
 }
 
@@ -1758,19 +1739,17 @@ int VulkanRenderer::addTexture(TextureRecord tex) {
 }
 
 bool VulkanRenderer::uploadTextures() {
-    if (!m_textureManager->hasTextures()) {
-        m_texturesUploaded = true;
-        signal(RendererSignal::ContentChanged);
+    if (m_descriptorSet == VK_NULL_HANDLE) return false;
+    if (m_textureManager->image() != VK_NULL_HANDLE &&
+        m_textureManager->uploadedLayerCount() == m_textureManager->layerCount()) {
         return true;
     }
     if (!m_textureManager->uploadToVulkan(m_device, m_physicalDevice,
-                                          m_graphicsQueue, m_commandPool)) {
+                                         m_graphicsQueue, m_commandPool, m_descriptorSet)) {
         return false;
     }
-    m_texturesUploaded = true;
-    const bool updated = updateDescriptorSet();
-    if (updated) signal(RendererSignal::ContentChanged);
-    return updated;
+    signal(RendererSignal::ContentChanged);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2427,12 +2406,9 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
                               rectangle->backdropBlurRadius);
 #endif
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-        if (m_texturesUploaded && m_textureManager->hasTextures() &&
-            m_descriptorSet != VK_NULL_HANDLE) {
-            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_pipelineLayout, 0, 1, &m_descriptorSet,
-                                    0, nullptr);
-        }
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_pipelineLayout, 0, 1, &m_descriptorSet,
+                                0, nullptr);
         VkDeviceSize vertexOffset = 0;
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer,
                                &vertexOffset);
@@ -2449,7 +2425,8 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
             {static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight)},
             {m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
              m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f},
-            static_cast<int32_t>(rectangle->textureLayer),
+            rectangle->textureLayer < m_textureManager->uploadedLayerCount()
+                ? rectangle->textureLayer : -1,
         };
         vkCmdPushConstants(commandBuffer, m_pipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,

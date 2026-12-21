@@ -64,21 +64,21 @@ bool Animation::advance(float deltaSeconds, AnimationPoint& position) {
     if (!std::isfinite(deltaSeconds) || deltaSeconds < 0.0f) deltaSeconds = 0.0f;
 
     const double totalElapsed = m_elapsedSeconds + deltaSeconds;
-    const uint64_t completedThisUpdate = static_cast<uint64_t>(
-        totalElapsed / static_cast<double>(m_durationSeconds));
-    if (m_repeatCount != 0 &&
-        m_completedPlays + completedThisUpdate >= m_repeatCount) {
-        m_completedPlays = m_repeatCount;
-        m_elapsedSeconds = m_durationSeconds;
-        m_active = false;
-        position = m_to;
-        return false;
+    const double duration = m_durationSeconds;
+    if (m_repeatCount != 0) {
+        const double completedThisUpdate = totalElapsed / duration;
+        if (completedThisUpdate >= m_repeatCount - m_completedPlays) {
+            m_completedPlays = m_repeatCount;
+            m_elapsedSeconds = duration;
+            m_active = false;
+            position = m_to;
+            return false;
+        }
+        m_completedPlays += static_cast<uint32_t>(completedThisUpdate);
     }
 
-    m_completedPlays += completedThisUpdate;
-    m_elapsedSeconds = std::fmod(totalElapsed, static_cast<double>(m_durationSeconds));
-    const float progress = static_cast<float>(
-        m_elapsedSeconds / static_cast<double>(m_durationSeconds));
+    m_elapsedSeconds = std::fmod(totalElapsed, duration);
+    const float progress = static_cast<float>(m_elapsedSeconds / duration);
     position = sample(progress);
     return true;
 }

@@ -147,7 +147,7 @@ int TextureManager::addTexture(TextureRecord tex) {
         m_width = tex.width;
         m_height = tex.height;
         m_channels = tex.channels;
-        m_format = (tex.channels == 4) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+        m_format = VK_FORMAT_R8G8B8A8_UNORM;
     }
 
     int layer = static_cast<int>(m_textures.size());
@@ -163,19 +163,19 @@ const TextureRecord& TextureManager::textureAt(int layer) const {
 }
 
 bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDevice,
-                                    VkQueue transferQueue, VkCommandPool commandPool) {
-    if (m_textures.empty()) {
+                                    VkQueue transferQueue, VkCommandPool commandPool,
+                                    VkDescriptorSet descriptorSet) {
+    const bool usePlaceholder = m_textures.empty();
+    if (usePlaceholder && descriptorSet == VK_NULL_HANDLE) {
         std::cerr << "Texture: nothing to upload\n";
         return false;
     }
-
-    if (m_image != VK_NULL_HANDLE || m_memory != VK_NULL_HANDLE ||
-        m_imageView != VK_NULL_HANDLE || m_sampler != VK_NULL_HANDLE) {
-        destroy(device);
-    }
+    const uint32_t width = usePlaceholder ? 1 : static_cast<uint32_t>(m_width);
+    const uint32_t height = usePlaceholder ? 1 : static_cast<uint32_t>(m_height);
+    const VkFormat format = usePlaceholder ? VK_FORMAT_R8G8B8A8_UNORM : m_format;
 
     // Determine required array layers and check device limits.
-    uint32_t layerCount = static_cast<uint32_t>(m_textures.size());
+    const uint32_t layerCount = usePlaceholder ? 1 : static_cast<uint32_t>(m_textures.size());
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physicalDevice, &props);
     if (layerCount > props.limits.maxImageArrayLayers) {
@@ -183,15 +183,13 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
                   << " array layers, device max is " << props.limits.maxImageArrayLayers << "\n";
         return false;
     }
-    if (m_width <= 0 || m_height <= 0 ||
-        static_cast<uint32_t>(m_width) > props.limits.maxImageDimension2D ||
-        static_cast<uint32_t>(m_height) > props.limits.maxImageDimension2D) {
+    if (width == 0 || height == 0 || width > props.limits.maxImageDimension2D ||
+        height > props.limits.maxImageDimension2D) {
         std::cerr << "Texture: dimensions exceed maxImageDimension2D\n";
         return false;
     }
 
-    const VkDeviceSize pixelsPerLayer = static_cast<VkDeviceSize>(m_width) *
-                                        static_cast<VkDeviceSize>(m_height);
+    const VkDeviceSize pixelsPerLayer = static_cast<VkDeviceSize>(width) * height;
     if (pixelsPerLayer > std::numeric_limits<VkDeviceSize>::max() / 4) {
         std::cerr << "Texture: layer size overflow\n";
         return false;
@@ -202,9 +200,13 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         return false;
     }
     VkDeviceSize uploadSize = layerSize * layerCount;
+    if (uploadSize > std::numeric_limits<size_t>::max()) {
+        std::cerr << "Texture: upload exceeds host address space\n";
+        return false;
+    }
 
     // Convert all pixels to RGBA8 (alpha = 255) and interleave into one upload buffer.
-    std::vector<unsigned char> uploadData(static_cast<size_t>(uploadSize), 0);
+    std::vector<unsigned char> uploadData(static_cast<size_t>(uploadSize), 255);
     for (const auto& entry : m_textures) {
         const auto& rec = entry.record;
         int layer = entry.layerIndex;
@@ -288,12 +290,13 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         vkUnmapMemory(device, stagingMemory);
     }
 
+    TextureArray replacement;
     // ---- device image (2D array) ----
     VkImageCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = m_format;
-    ci.extent = {static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height), 1};
+    ci.format = format;
+    ci.extent = {width, height, 1};
     ci.mipLevels = 1;
     ci.arrayLayers = layerCount;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -302,15 +305,14 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    if (vkCreateImage(device, &ci, nullptr, &m_image) != VK_SUCCESS) {
+    if (vkCreateImage(device, &ci, nullptr, &replacement.image) != VK_SUCCESS) {
         std::cerr << "Texture: vkCreateImage failed\n";
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingMemory, nullptr);
+        destroyStaging();
         return false;
     }
 
     VkMemoryRequirements imgReq;
-    vkGetImageMemoryRequirements(device, m_image, &imgReq);
+    vkGetImageMemoryRequirements(device, replacement.image, &imgReq);
     VkPhysicalDeviceMemoryProperties imgMemProps;
     vkGetPhysicalDeviceMemoryProperties(physicalDevice, &imgMemProps);
     uint32_t imgMt = std::numeric_limits<uint32_t>::max();
@@ -323,19 +325,17 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     }
     if (imgMt == std::numeric_limits<uint32_t>::max()) {
         std::cerr << "Texture: no device-local memory type\n";
-        vkDestroyImage(device, m_image, nullptr);
-        m_image = VK_NULL_HANDLE;
-        vkDestroyBuffer(device, stagingBuffer, nullptr);
-        vkFreeMemory(device, stagingMemory, nullptr);
+        replacement.destroy(device);
+        destroyStaging();
         return false;
     }
     VkMemoryAllocateInfo imgAi{};
     imgAi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     imgAi.allocationSize = imgReq.size;
     imgAi.memoryTypeIndex = imgMt;
-    if (vkAllocateMemory(device, &imgAi, nullptr, &m_memory) != VK_SUCCESS ||
-        vkBindImageMemory(device, m_image, m_memory, 0) != VK_SUCCESS) {
-        destroy(device);
+    if (vkAllocateMemory(device, &imgAi, nullptr, &replacement.memory) != VK_SUCCESS ||
+        vkBindImageMemory(device, replacement.image, replacement.memory, 0) != VK_SUCCESS) {
+        replacement.destroy(device);
         destroyStaging();
         return false;
     }
@@ -351,7 +351,7 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         if (vkAllocateCommandBuffers(device, &ai, &cmd) != VK_SUCCESS) {
             std::cerr << "Texture: vkAllocateCommandBuffers failed\n";
             destroyStaging();
-            destroy(device);
+            replacement.destroy(device);
             return false;
         }
     }
@@ -359,7 +359,12 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
+    if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        vkFreeCommandBuffers(device, commandPool, 1, &cmd);
+        replacement.destroy(device);
+        destroyStaging();
+        return false;
+    }
 
     // Transition UNDEFINED -> TRANSFER_DST_OPTIMAL for all layers.
     {
@@ -369,7 +374,9 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.image = m_image;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = replacement.image;
         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layerCount};
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -384,12 +391,12 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     region.bufferImageHeight = 0;
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageOffset = {0, 0, 0};
-    region.imageExtent = {static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height), 1};
+    region.imageExtent = {width, height, 1};
 
     for (uint32_t layer = 0; layer < layerCount; ++layer) {
         region.bufferOffset = static_cast<VkDeviceSize>(layer) * layerSize;
         region.imageSubresource.baseArrayLayer = layer;
-        vkCmdCopyBufferToImage(cmd, stagingBuffer, m_image,
+        vkCmdCopyBufferToImage(cmd, stagingBuffer, replacement.image,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
 
@@ -401,15 +408,15 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        barrier.image = m_image;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = replacement.image;
         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layerCount};
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &barrier);
     }
-
-    vkEndCommandBuffer(cmd);
 
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -418,7 +425,9 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     VkFence fence = VK_NULL_HANDLE;
     VkFenceCreateInfo fci{};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    VkResult submitResult = vkCreateFence(device, &fci, nullptr, &fence);
+    VkResult submitResult = vkEndCommandBuffer(cmd);
+    if (submitResult == VK_SUCCESS)
+        submitResult = vkCreateFence(device, &fci, nullptr, &fence);
     if (submitResult == VK_SUCCESS) {
         submitResult = vkQueueSubmit(transferQueue, 1, &submit, fence);
         if (submitResult == VK_SUCCESS)
@@ -431,7 +440,7 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     destroyStaging();
     if (submitResult != VK_SUCCESS) {
         std::cerr << "Texture: transfer submit failed with VkResult " << submitResult << "\n";
-        destroy(device);
+        replacement.destroy(device);
         return false;
     }
 
@@ -439,15 +448,15 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     {
         VkImageViewCreateInfo iv{};
         iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        iv.image = m_image;
+        iv.image = replacement.image;
         iv.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        iv.format = m_format;
+        iv.format = format;
         iv.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                          VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
         iv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layerCount};
-        if (vkCreateImageView(device, &iv, nullptr, &m_imageView) != VK_SUCCESS) {
+        if (vkCreateImageView(device, &iv, nullptr, &replacement.view) != VK_SUCCESS) {
             std::cerr << "Texture: vkCreateImageView failed\n";
-            destroy(device);
+            replacement.destroy(device);
             return false;
         }
     }
@@ -470,36 +479,48 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         si.maxAnisotropy = 1.0f;
         si.minLod = 0.0f;
         si.maxLod = 0.0f;
-        if (vkCreateSampler(device, &si, nullptr, &m_sampler) != VK_SUCCESS) {
+        if (vkCreateSampler(device, &si, nullptr, &replacement.sampler) != VK_SUCCESS) {
             std::cerr << "Texture: vkCreateSampler failed\n";
-            destroy(device);
+            replacement.destroy(device);
             return false;
         }
     }
 
+    // The existing descriptor may still be referenced by in-flight draws.
+    if (m_uploaded.image != VK_NULL_HANDLE && vkDeviceWaitIdle(device) != VK_SUCCESS) {
+        replacement.destroy(device);
+        return false;
+    }
+    if (descriptorSet != VK_NULL_HANDLE) {
+        VkDescriptorImageInfo imageInfo{replacement.sampler, replacement.view,
+                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = descriptorSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &imageInfo;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
+    replacement.layerCount = usePlaceholder ? 0 : static_cast<int>(layerCount);
+    m_uploaded.destroy(device);
+    m_uploaded = replacement;
     std::cerr << "Texture: uploaded " << layerCount << " layer(s) to Vulkan 2D-array ("
-              << m_width << "x" << m_height << ")\n";
+              << width << "x" << height << ")\n";
     return true;
 }
 
 void TextureManager::destroy(VkDevice device) {
-    if (m_sampler != VK_NULL_HANDLE) {
-        vkDestroySampler(device, m_sampler, nullptr);
-        m_sampler = VK_NULL_HANDLE;
-    }
-    if (m_imageView != VK_NULL_HANDLE) {
-        vkDestroyImageView(device, m_imageView, nullptr);
-        m_imageView = VK_NULL_HANDLE;
-    }
-    if (m_image != VK_NULL_HANDLE) {
-        vkDestroyImage(device, m_image, nullptr);
-        m_image = VK_NULL_HANDLE;
-    }
-    if (m_memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, m_memory, nullptr);
-        m_memory = VK_NULL_HANDLE;
-    }
-    m_format = VK_FORMAT_UNDEFINED;
-    m_width = m_height = m_channels = 0;
+    m_uploaded.destroy(device);
+}
+
+void TextureManager::TextureArray::destroy(VkDevice device) {
+    if (sampler != VK_NULL_HANDLE) vkDestroySampler(device, sampler, nullptr);
+    if (view != VK_NULL_HANDLE) vkDestroyImageView(device, view, nullptr);
+    if (image != VK_NULL_HANDLE) vkDestroyImage(device, image, nullptr);
+    if (memory != VK_NULL_HANDLE) vkFreeMemory(device, memory, nullptr);
+    *this = {};
 }
 #endif

@@ -136,7 +136,6 @@ private:
     bool createBuffers();
     bool createSyncObjects();
     bool createDescriptorResources();
-    bool updateDescriptorSet();
     bool createTextResources();
     bool createTextDescriptorResources();
     bool createTextPipeline();
@@ -332,7 +331,6 @@ private:
     int m_winWidth = 0, m_winHeight = 0;
     bool m_swapchainOutdated = false;
     bool m_valid = false;
-    bool m_texturesUploaded = false;
 
     std::string m_shaderDir;
 

@@ -41,7 +41,7 @@ private:
     AnimationPoint m_to;
     float m_durationSeconds = 0.0f;
     double m_elapsedSeconds = 0.0;
-    uint64_t m_completedPlays = 0;
+    uint32_t m_completedPlays = 0;
     uint32_t m_repeatCount = 1;
     bool m_active = false;
 };

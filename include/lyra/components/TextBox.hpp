@@ -24,7 +24,7 @@ public:
     TextLabel label;
 
     bool contains(double cursorX, double cursorY) const;
-    bool focused() const { return m_focused; }
+    bool focused() const { return m_focused && enabled && visible; }
     void setFocused(bool focused);
 
     void appendCodepoint(unsigned int codepoint);
@@ -32,6 +32,7 @@ public:
     void clear();
     void setText(const std::string& text);
     void refresh();
+    // The value is UTF-8. The length limit counts Unicode code points.
     const std::vector<char>& get_textbox_value() const { return m_value; }
     std::size_t maxCharacters() const { return m_maxCharacters; }
     void setMaxCharacters(std::size_t maxCharacters);

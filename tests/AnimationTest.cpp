@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace {
 bool near(float a, float b) {
@@ -35,6 +36,17 @@ int main() {
     assert(near(position.x, 0.25f));
     forever.setRepeatCount(1);
     assert(forever.active() && forever.repeatCount() == 1);
+
+    const float tinyDuration = std::numeric_limits<float>::min();
+    auto tinyFinite = Animation::linear({0, 0}, {1, 0}, tinyDuration, 2);
+    assert(!tinyFinite.advance(1.0f, position));
+    assert(!tinyFinite.active() && near(position.x, 1.0f));
+
+    auto tinyLoop = Animation::linear({0, 0}, {1, 0}, tinyDuration, 0);
+    assert(tinyLoop.advance(1.0f, position));
+    assert(near(position.x, 0.0f));
+    assert(tinyLoop.advance(tinyDuration * 0.5f, position));
+    assert(near(position.x, 0.5f));
 
     std::cout << "Animation presets and repeat counts passed\n";
     return 0;

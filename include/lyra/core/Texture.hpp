@@ -69,19 +69,24 @@ public:
     const TextureRecord& textureAt(int layer) const;
 
     // Vulkan resources (owned by this manager, valid after uploadToVulkan).
-    VkImage image() const { return m_image; }
-    VkImageView imageView() const { return m_imageView; }
-    VkSampler sampler() const { return m_sampler; }
-    VkDeviceMemory memory() const { return m_memory; }
+    VkImage image() const { return m_uploaded.image; }
+    VkImageView imageView() const { return m_uploaded.view; }
+    VkSampler sampler() const { return m_uploaded.sampler; }
+    VkDeviceMemory memory() const { return m_uploaded.memory; }
+    int uploadedLayerCount() const { return m_uploaded.layerCount; }
     VkFormat format() const { return m_format; }
     int width() const { return m_width; }
     int height() const { return m_height; }
 
     // Upload all registered textures to a Vulkan 2D-array image using a
     // staging buffer. Requires a valid VkDevice, physical device, and
-    // graphics queue + command pool for one-time transfer commands.
+    // graphics queue + command pool for one-time transfer commands. If supplied,
+    // binding 0 of the descriptor set is updated before retiring the old image.
+    // A renderer with no registered textures receives a white placeholder so
+    // it can bind the descriptor while drawing solid rectangles.
     bool uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDevice,
-                        VkQueue transferQueue, VkCommandPool commandPool);
+                        VkQueue transferQueue, VkCommandPool commandPool,
+                        VkDescriptorSet descriptorSet = VK_NULL_HANDLE);
 
     // Destroy all Vulkan resources. Safe to call multiple times / on partial
     // initialization failure.
@@ -93,6 +98,16 @@ private:
         int layerIndex = -1;
     };
 
+    struct TextureArray {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        int layerCount = 0;
+
+        void destroy(VkDevice device);
+    };
+
     std::vector<ArrayEntry> m_textures;
 
     // Compatibility: all array members must match the first texture's dims.
@@ -101,9 +116,6 @@ private:
     int m_channels = 0;
     VkFormat m_format = VK_FORMAT_UNDEFINED;
 
-    VkImage m_image = VK_NULL_HANDLE;
-    VkDeviceMemory m_memory = VK_NULL_HANDLE;
-    VkImageView m_imageView = VK_NULL_HANDLE;
-    VkSampler m_sampler = VK_NULL_HANDLE;
+    TextureArray m_uploaded;
 };
 #endif

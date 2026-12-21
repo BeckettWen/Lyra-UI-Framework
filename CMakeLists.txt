@@ -177,6 +177,7 @@ if(LYRA_ENABLE_BACKDROP_BLUR)
 endif()
 
 if(LYRA_ENABLE_BACKDROP_BLUR AND NOT LYRA_USE_METAL)
+    target_compile_definitions(x19 PRIVATE LYRA_ENABLE_OFFSCREEN_RENDERING=1)
     find_program(LYRA_GLSLC_EXECUTABLE glslc
         HINTS "${Vulkan_ROOT}/bin" "$ENV{VULKAN_SDK}/bin")
     if(NOT LYRA_GLSLC_EXECUTABLE)
@@ -237,8 +238,8 @@ if(LYRA_BUILD_LIBRARY)
             src/renderers/MetalRenderer.swift
             src/core/ViewLayout.swift)
         add_dependencies(LyraLibrary lyra_metal_shaders)
+        target_compile_definitions(LyraLibrary PUBLIC LYRA_USE_METAL=1)
         target_compile_definitions(LyraLibrary PRIVATE
-            LYRA_USE_METAL=1
             LYRA_METALLIB_PATH="${CMAKE_INSTALL_PREFIX}/share/LyraShaders.metallib")
         target_link_libraries(LyraLibrary PUBLIC glfw Freetype::Freetype
             "-framework AppKit"
@@ -249,7 +250,7 @@ if(LYRA_BUILD_LIBRARY)
             include/lyra/core/Renderer.hpp
             include/lyra/renderers/VulkanRenderer.hpp
             src/renderers/VulkanRenderer.cpp)
-        target_compile_definitions(LyraLibrary PRIVATE LYRA_USE_VULKAN=1)
+        target_compile_definitions(LyraLibrary PUBLIC LYRA_USE_VULKAN=1)
         target_link_libraries(LyraLibrary PUBLIC Vulkan::Vulkan glfw Freetype::Freetype)
     endif()
 
@@ -258,6 +259,10 @@ if(LYRA_BUILD_LIBRARY)
     endif()
     if(LYRA_ENABLE_BACKDROP_BLUR)
         target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_BACKDROP_BLUR=1)
+        if(NOT LYRA_USE_METAL)
+            target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_OFFSCREEN_RENDERING=1)
+            add_dependencies(LyraLibrary lyra_backdrop_shaders)
+        endif()
     endif()
 
     target_include_directories(LyraLibrary PUBLIC
@@ -313,7 +318,9 @@ if(BUILD_TESTING)
             src/core/Animation.cpp
             src/renderers/VulkanRenderer.cpp
             src/core/Texture.cpp
+            src/components/Menu.cpp
             src/components/Text.cpp
+            src/components/TextBox.cpp
             src/components/Rectangle.cpp
             tests/MouseDispatchTest.cpp
         )

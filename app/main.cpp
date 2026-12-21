@@ -1,28 +1,17 @@
-// Lyra Phase 3 demo — native Metal on macOS, Vulkan elsewhere.
-//
-// Displays solid-color and textured rectangles as indexed batch draws,
-// loads PPM P6 textures from project assets at runtime, and dispatches
-// click callbacks. Top-left-origin coordinates; latest-added rectangle is
-// topmost for both drawing and click hit-testing.
-//
-// Build: ./run.sh (macOS) or configure CMake for the platform backend.
-// Run (from project root, so Shaders/ and Assets/ are found):
-//   ./run.sh
+// Lyra demo: menus and tabs, with optional text entry and backdrop blur.
 
 #include "lyra/core/Window.hpp"
 #include "lyra/core/Version.hpp"
 #include "lyra/core/Renderer.hpp"
 #include "lyra/components/Rectangle.hpp"
-#include "lyra/core/Texture.hpp"
 #include "lyra/components/Text.hpp"
 #include "lyra/components/TextBox.hpp"
-#include "lyra/core/View.hpp"
 #include "lyra/components/Menu.hpp"
 #include "lyra/components/Tab.hpp"
 
+#include <array>
 #include <iostream>
-#include <memory>
-#include <vector>
+#include <optional>
 
 #ifndef SHADER_PATH
 #define SHADER_PATH "Shaders"
@@ -46,8 +35,13 @@ int main(int argc, char** argv) {
               << " (" << lyra::version::codename << ")\n";
     if (textboxDemo)
         std::cout << "Demo: click a text box, type text, or press Backspace.\n";
-    if (blurDemo)
-        std::cout << "Demo: translucent components and text demonstrate backdrop blur.\n";
+    if (blurDemo) {
+#if defined(LYRA_ENABLE_BACKDROP_BLUR)
+        std::cout << "Demo: the translucent panel blurs the stripes behind it.\n";
+#else
+        std::cerr << "Demo: backdrop blur was disabled at build time.\n";
+#endif
+    }
     if (!glfwInit()) {
         std::cerr << "Demo: failed to initialize GLFW\n";
         return 1;
@@ -109,6 +103,35 @@ int main(int argc, char** argv) {
         [&renderer](int key, int scancode, int action, int mods) {
             renderer.dispatchKey(key, scancode, action, mods);
         });
+
+    std::optional<TextBox> demoTextBox;
+    if (textboxDemo) {
+        demoTextBox.emplace(25.0f, 45.0f, 280.0f, 44.0f);
+        demoTextBox->setText("Edit me");
+        renderer.addTextBox(&*demoTextBox);
+    }
+
+#if defined(LYRA_ENABLE_BACKDROP_BLUR)
+    std::array<Rectangle, 10> blurStripes;
+    Rectangle blurPanel(43.0f, 163.0f, 224.0f, 85.0f, {0.12f, 0.19f, 0.30f, 0.40f});
+    TextLabel blurLabel{"Backdrop blur", 60.0f, 214.0f, 0.38f, {1, 1, 1, 1}};
+    if (blurDemo) {
+        constexpr std::array<float, 4> teal{0.12f, 0.70f, 0.66f, 1.0f};
+        constexpr std::array<float, 4> purple{0.52f, 0.21f, 0.76f, 1.0f};
+        for (std::size_t i = 0; i < blurStripes.size(); ++i) {
+            Rectangle& stripe = blurStripes[i];
+            stripe = Rectangle(25.0f + 26.0f * i, 140.0f, 26.0f, 130.0f,
+                               i % 2 == 0 ? teal : purple);
+            stripe.enabled = false;
+            renderer.addRectangle(&stripe);
+        }
+        blurPanel.enabled = false;
+        blurPanel.backdropBlurEnabled = true;
+        blurPanel.backdropBlurRadius = 16.0f;
+        renderer.addRectangle(&blurPanel);
+        renderer.addText(&blurLabel);
+    }
+#endif
 
     Menu demoMenu(315.0f, 180.0f, 170.0f, 42.0f);
     demoMenu.setColorPalette({
