@@ -59,9 +59,10 @@ std::uint64_t componentID(const void* component) {
 }
 
 View::View(ViewOrientation orientation, ViewBounds bounds,
-           void* backendContext, std::uint64_t backendID)
+           ViewSpace* owner, void* backendContext, std::uint64_t backendID)
     : m_orientation(orientation),
       m_bounds(bounds),
+      m_owner(owner),
       m_backendContext(backendContext),
       m_backendID(backendID) {}
 
@@ -71,15 +72,15 @@ bool View::canFit(float width, float height) const {
         width > m_bounds.width || height > m_bounds.height)
         return false;
 
-    float used = 0.0f;
+    double used = 0.0;
     for (const LayoutItem& item : m_components)
         used += m_orientation == ViewOrientation::Horizontal
-            ? item.width : item.height;
-    const float available = m_orientation == ViewOrientation::Horizontal
-        ? m_bounds.width : m_bounds.height;
-    const float requested = m_orientation == ViewOrientation::Horizontal
-        ? width : height;
-    return requested <= available - used;
+            ? static_cast<double>(item.width) : static_cast<double>(item.height);
+    const double available = m_orientation == ViewOrientation::Horizontal
+        ? static_cast<double>(m_bounds.width) : static_cast<double>(m_bounds.height);
+    const double requested = m_orientation == ViewOrientation::Horizontal
+        ? static_cast<double>(width) : static_cast<double>(height);
+    return used + requested <= available + available * 1e-6;
 }
 
 std::expected<void, ViewError> View::add(Rectangle& rectangle) {
@@ -89,10 +90,13 @@ std::expected<void, ViewError> View::add(Rectangle& rectangle) {
         rectangle.width, rectangle.height);
     if (result != 0) return std::unexpected(viewErrorFromBackend(result));
 #else
-    if (std::ranges::any_of(m_components, [&rectangle](const LayoutItem& item) {
+    const bool alreadyAdded = m_owner
+        ? m_owner->containsComponent(&rectangle)
+        : std::ranges::any_of(m_components, [&rectangle](const LayoutItem& item) {
             const auto* existing = std::get_if<Rectangle*>(&item.component);
             return existing && *existing == &rectangle;
-        }))
+        });
+    if (alreadyAdded)
         return std::unexpected(ViewError::ComponentAlreadyAdded);
     if (!canFit(rectangle.width, rectangle.height))
         return std::unexpected(ViewError::ComponentDoesNotFit);
@@ -112,10 +116,13 @@ std::expected<void, ViewError> View::add(TextLabel& text,
         layoutWidth, layoutHeight);
     if (result != 0) return std::unexpected(viewErrorFromBackend(result));
 #else
-    if (std::ranges::any_of(m_components, [&text](const LayoutItem& item) {
+    const bool alreadyAdded = m_owner
+        ? m_owner->containsComponent(&text)
+        : std::ranges::any_of(m_components, [&text](const LayoutItem& item) {
             const auto* existing = std::get_if<TextLabel*>(&item.component);
             return existing && *existing == &text;
-        }))
+        });
+    if (alreadyAdded)
         return std::unexpected(ViewError::ComponentAlreadyAdded);
     if (!canFit(layoutWidth, layoutHeight))
         return std::unexpected(ViewError::ComponentDoesNotFit);
@@ -186,24 +193,24 @@ void View::layoutComponents() {
         }, item.component);
     }
 #else
-    float cursorX = m_bounds.x;
-    float cursorY = m_bounds.y;
+    double cursorX = static_cast<double>(m_bounds.x);
+    double cursorY = static_cast<double>(m_bounds.y);
     for (const LayoutItem& item : m_components) {
         std::visit([&](auto* component) {
             using ComponentType = std::remove_pointer_t<decltype(component)>;
             if constexpr (std::is_same_v<ComponentType, Rectangle>) {
-                component->x = cursorX;
-                component->y = cursorY;
+                component->x = static_cast<float>(cursorX);
+                component->y = static_cast<float>(cursorY);
             } else {
-                component->x = cursorX;
-                component->baselineY = cursorY + item.height;
+                component->x = static_cast<float>(cursorX);
+                component->baselineY = static_cast<float>(cursorY + static_cast<double>(item.height));
             }
         }, item.component);
 
         if (m_orientation == ViewOrientation::Horizontal)
-            cursorX += item.width;
+            cursorX += static_cast<double>(item.width);
         else
-            cursorY += item.height;
+            cursorY += static_cast<double>(item.height);
     }
 #endif
 }
@@ -242,7 +249,7 @@ std::expected<View*, ViewError> ViewSpace::createView(
     if (result != 0) return std::unexpected(viewErrorFromBackend(result));
 
     auto view = std::unique_ptr<View>(
-        new View(orientation, bounds, m_backendContext, id));
+        new View(orientation, bounds, this, m_backendContext, id));
     View* resultView = view.get();
     m_views.emplace(id, std::move(view));
     return resultView;
@@ -256,12 +263,28 @@ std::expected<View*, ViewError> ViewSpace::createView(
 
     const std::uint64_t id = m_nextId++;
     auto view = std::unique_ptr<View>(
-        new View(orientation, bounds, nullptr, id));
+        new View(orientation, bounds, this, nullptr, id));
     View* result = view.get();
     m_views.emplace(id, std::move(view));
     return result;
 #endif
 }
+
+#if !defined(LYRA_USE_METAL)
+bool ViewSpace::containsComponent(const void* component) const {
+    for (const auto& [id, view] : m_views) {
+        (void)id;
+        const bool found = std::ranges::any_of(view->m_components,
+            [component](const View::LayoutItem& item) {
+                return std::visit([component](auto* existing) {
+                    return static_cast<const void*>(existing) == component;
+                }, item.component);
+            });
+        if (found) return true;
+    }
+    return false;
+}
+#endif
 
 bool ViewSpace::removeView(View* view) {
     if (!view) return false;

@@ -6,13 +6,15 @@ Window::Window() = default;
 Window::~Window() { destroy(); }
 
 bool Window::create(int width, int height, const char* title) {
+    if (m_window) destroy();
+
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 #if defined(LYRA_ENABLE_MACOS_WINDOW_BLUR)
     glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
 #endif
 
-    m_window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+    m_window = glfwCreateWindow(width, height, title ? title : "", nullptr, nullptr);
     if (!m_window) {
         std::cerr << "Window: failed to create GLFW window.\n";
         return false;
@@ -20,6 +22,7 @@ bool Window::create(int width, int height, const char* title) {
 
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, onFramebufferResize);
+    glfwSetWindowSizeCallback(m_window, onWindowResize);
     glfwSetMouseButtonCallback(m_window, onMouseButton);
     glfwSetCursorPosCallback(m_window, onCursorPosition);
     glfwSetCursorEnterCallback(m_window, onCursorEnter);
@@ -29,14 +32,21 @@ bool Window::create(int width, int height, const char* title) {
 
     glfwGetWindowSize(m_window, &m_width, &m_height);
     glfwGetFramebufferSize(m_window, &m_fbWidth, &m_fbHeight);
+    m_resized = false;
     return true;
 }
 
 void Window::destroy() {
     if (m_window) {
+        glfwSetWindowUserPointer(m_window, nullptr);
         glfwDestroyWindow(m_window);
         m_window = nullptr;
     }
+    m_width = 0;
+    m_height = 0;
+    m_fbWidth = 0;
+    m_fbHeight = 0;
+    m_resized = false;
 }
 
 void Window::pollEvents() { glfwPollEvents(); }
@@ -46,7 +56,7 @@ void Window::waitEventsTimeout(double timeoutSeconds) {
 }
 
 bool Window::shouldClose() const {
-    return m_window && glfwWindowShouldClose(m_window);
+    return !m_window || glfwWindowShouldClose(m_window);
 }
 
 void Window::cursorPos(double& x, double& y) const {
@@ -82,15 +92,33 @@ void Window::setRefreshCallback(RefreshCallback cb) {
     m_refreshCb = std::move(cb);
 }
 
-void Window::onFramebufferResize(GLFWwindow* win, int w, int h) {
+void Window::handleResize(GLFWwindow* win) {
+    int newW = 0, newH = 0;
+    int newFbW = 0, newFbH = 0;
+    glfwGetWindowSize(win, &newW, &newH);
+    glfwGetFramebufferSize(win, &newFbW, &newFbH);
+    if (newW == m_width && newH == m_height &&
+        newFbW == m_fbWidth && newFbH == m_fbHeight)
+        return;
+    m_width = newW;
+    m_height = newH;
+    m_fbWidth = newFbW;
+    m_fbHeight = newFbH;
+    m_resized = true;
+    if (m_resizeCb)
+        m_resizeCb(m_fbWidth, m_fbHeight, m_width, m_height);
+}
+
+void Window::onFramebufferResize(GLFWwindow* win, int, int) {
     Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
     if (!self) return;
-    glfwGetWindowSize(win, &self->m_width, &self->m_height);
-    glfwGetFramebufferSize(win, &self->m_fbWidth, &self->m_fbHeight);
-    self->m_resized = true;
-    if (self->m_resizeCb)
-        self->m_resizeCb(self->m_fbWidth, self->m_fbHeight,
-                         self->m_width, self->m_height);
+    self->handleResize(win);
+}
+
+void Window::onWindowResize(GLFWwindow* win, int, int) {
+    Window* self = static_cast<Window*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    self->handleResize(win);
 }
 
 void Window::onMouseButton(GLFWwindow* win, int button, int action, int mods) {

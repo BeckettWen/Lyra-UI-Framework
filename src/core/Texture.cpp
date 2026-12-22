@@ -1,4 +1,6 @@
 #include "lyra/core/Texture.hpp"
+#include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -13,9 +15,12 @@
 // ---------------------------------------------------------------------------
 // PPM P6 loader
 // ---------------------------------------------------------------------------
-static std::string readToken(std::ifstream& f) {
+static std::string readToken(std::ifstream& f, bool* endedWithWhitespace = nullptr,
+                             int* delimiterChar = nullptr) {
     std::string token;
     int c;
+    if (endedWithWhitespace) *endedWithWhitespace = false;
+    if (delimiterChar) *delimiterChar = EOF;
     // skip whitespace/comments
     while ((c = f.get()) != EOF) {
         if (c == '#') {  // comment to end of line
@@ -27,10 +32,30 @@ static std::string readToken(std::ifstream& f) {
         break;
     }
     while ((c = f.get()) != EOF) {
-        if (std::isspace(static_cast<unsigned char>(c))) break;
+        if (c == '#') {
+            f.unget();
+            if (delimiterChar) *delimiterChar = c;
+            break;
+        }
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            if (endedWithWhitespace) *endedWithWhitespace = true;
+            if (delimiterChar) *delimiterChar = c;
+            break;
+        }
         token += static_cast<char>(c);
     }
     return token;
+}
+
+static bool parseStrictInt(const std::string& tok, int& out) {
+    if (tok.empty()) return false;
+    size_t pos = 0;
+    try {
+        out = std::stoi(tok, &pos);
+    } catch (...) {
+        return false;
+    }
+    return pos == tok.size();
 }
 
 static bool readPPMHeader(std::ifstream& f, int& width, int& height, int& maxVal) {
@@ -39,17 +64,34 @@ static bool readPPMHeader(std::ifstream& f, int& width, int& height, int& maxVal
 
     std::string wTok = readToken(f);
     std::string hTok = readToken(f);
-    std::string mTok = readToken(f);
+    bool maxEndedWithWhitespace = false;
+    int maxDelimiter = EOF;
+    std::string mTok = readToken(f, &maxEndedWithWhitespace, &maxDelimiter);
     if (wTok.empty() || hTok.empty() || mTok.empty()) return false;
 
-    try {
-        width = std::stoi(wTok);
-        height = std::stoi(hTok);
-        maxVal = std::stoi(mTok);
-    } catch (...) {
+    if (!parseStrictInt(wTok, width) ||
+        !parseStrictInt(hTok, height) ||
+        !parseStrictInt(mTok, maxVal)) {
         return false;
     }
-    return width > 0 && height > 0 && maxVal == 255;
+    if (width <= 0 || height <= 0 || maxVal != 255) return false;
+
+    if (maxEndedWithWhitespace) {
+        if (maxDelimiter == '\r' && f.peek() == '\n') {
+            f.get();
+        }
+        return true;
+    }
+
+    if (maxDelimiter == '#') {
+        int c;
+        while ((c = f.get()) != EOF) {
+            if (c == '\n') return true;
+        }
+        return false;
+    }
+
+    return false;
 }
 
 TextureRecord loadPPM(const std::string& path) {
@@ -426,12 +468,20 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
     VkFenceCreateInfo fci{};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     VkResult submitResult = vkEndCommandBuffer(cmd);
+    bool submitted = false;
     if (submitResult == VK_SUCCESS)
         submitResult = vkCreateFence(device, &fci, nullptr, &fence);
     if (submitResult == VK_SUCCESS) {
         submitResult = vkQueueSubmit(transferQueue, 1, &submit, fence);
-        if (submitResult == VK_SUCCESS)
+        if (submitResult == VK_SUCCESS) {
+            submitted = true;
             submitResult = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        }
+    }
+    if (submitted && submitResult != VK_SUCCESS) {
+        if (vkQueueWaitIdle(transferQueue) != VK_SUCCESS) {
+            vkDeviceWaitIdle(device);
+        }
     }
     if (fence != VK_NULL_HANDLE) vkDestroyFence(device, fence, nullptr);
     vkFreeCommandBuffers(device, commandPool, 1, &cmd);
@@ -504,6 +554,9 @@ bool TextureManager::uploadToVulkan(VkDevice device, VkPhysicalDevice physicalDe
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     }
 
+    replacement.width = static_cast<int>(width);
+    replacement.height = static_cast<int>(height);
+    replacement.format = format;
     replacement.layerCount = usePlaceholder ? 0 : static_cast<int>(layerCount);
     m_uploaded.destroy(device);
     m_uploaded = replacement;

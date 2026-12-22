@@ -1,6 +1,14 @@
 #pragma once
 
+#if defined(LYRA_USE_VULKAN)
+#ifndef GLFW_INCLUDE_VULKAN
+#define GLFW_INCLUDE_VULKAN
+#endif
+#else
+#ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
+#endif
+#endif
 #include <GLFW/glfw3.h>
 
 #include <functional>
@@ -62,7 +70,9 @@ public:
     void setRefreshCallback(RefreshCallback cb);
 
 private:
+    void handleResize(GLFWwindow* win);
     static void onFramebufferResize(GLFWwindow* win, int w, int h);
+    static void onWindowResize(GLFWwindow* win, int w, int h);
     static void onMouseButton(GLFWwindow* win, int button, int action, int mods);
     static void onCursorPosition(GLFWwindow* win, double x, double y);
     static void onCursorEnter(GLFWwindow* win, int entered);

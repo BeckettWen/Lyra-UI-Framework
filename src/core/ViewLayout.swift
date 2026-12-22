@@ -62,13 +62,13 @@ private func componentFits(
         return false
     }
 
-    let used = view.children.reduce(Float.zero) {
-        $0 + (view.orientation == 0 ? $1.width : $1.height)
+    let used = view.children.reduce(Double.zero) {
+        $0 + Double(view.orientation == 0 ? $1.width : $1.height)
     }
-    let available = view.orientation == 0
-        ? view.bounds.width : view.bounds.height
-    let requested = view.orientation == 0 ? child.width : child.height
-    return requested <= available - used
+    let available = Double(view.orientation == 0
+        ? view.bounds.width : view.bounds.height)
+    let requested = Double(view.orientation == 0 ? child.width : child.height)
+    return used + requested <= available + available * 1e-6
 }
 
 @_cdecl("lyraViewSpaceCreate")
@@ -134,7 +134,9 @@ public func lyraViewAddComponent(
           var view = state.views[viewID] else {
         return LyraViewStatus.invalidHandle
     }
-    guard !view.children.contains(where: { $0.id == componentID }) else {
+    guard !state.views.values.contains(where: {
+        $0.children.contains(where: { $0.id == componentID })
+    }) else {
         return LyraViewStatus.componentAlreadyAdded
     }
 
@@ -178,17 +180,17 @@ public func lyraViewGetComponentPosition(
         return LyraViewStatus.invalidHandle
     }
 
-    var positionX = view.bounds.x
-    var positionY = view.bounds.y
+    var positionX = Double(view.bounds.x)
+    var positionY = Double(view.bounds.y)
     for child in view.children[..<index] {
         if view.orientation == 0 {
-            positionX += child.width
+            positionX += Double(child.width)
         } else {
-            positionY += child.height
+            positionY += Double(child.height)
         }
     }
-    x.pointee = positionX
-    y.pointee = positionY
+    x.pointee = Float(positionX)
+    y.pointee = Float(positionY)
     return LyraViewStatus.success
 }
 
@@ -209,15 +211,15 @@ public func lyraViewGetComponentPositions(
     if view.children.isEmpty { return LyraViewStatus.success }
     guard let outX, let outY else { return LyraViewStatus.invalidHandle }
 
-    var positionX = view.bounds.x
-    var positionY = view.bounds.y
+    var positionX = Double(view.bounds.x)
+    var positionY = Double(view.bounds.y)
     for (index, child) in view.children.enumerated() {
-        outX[index] = positionX
-        outY[index] = positionY
+        outX[index] = Float(positionX)
+        outY[index] = Float(positionY)
         if view.orientation == 0 {
-            positionX += child.width
+            positionX += Double(child.width)
         } else {
-            positionY += child.height
+            positionY += Double(child.height)
         }
     }
     return LyraViewStatus.success

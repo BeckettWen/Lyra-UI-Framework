@@ -31,8 +31,13 @@ struct ViewBounds {
     float height = 0.0f;
 };
 
+class ViewSpace;
+
 class View {
 public:
+    View(const View&) = delete;
+    View& operator=(const View&) = delete;
+
     ViewOrientation orientation() const { return m_orientation; }
     const ViewBounds& bounds() const { return m_bounds; }
 
@@ -57,12 +62,13 @@ private:
     };
 
     View(ViewOrientation orientation, ViewBounds bounds,
-         void* backendContext, std::uint64_t backendID);
+         ViewSpace* owner, void* backendContext, std::uint64_t backendID);
     bool canFit(float width, float height) const;
     void layoutComponents();
 
     ViewOrientation m_orientation;
     ViewBounds m_bounds;
+    ViewSpace* m_owner = nullptr;
     void* m_backendContext = nullptr;
     std::uint64_t m_backendID = 0;
     std::vector<LayoutItem> m_components;
@@ -85,8 +91,13 @@ public:
     std::size_t viewCount() const { return m_views.size(); }
 
 private:
+    friend class View;
+
     std::expected<View*, ViewError> createView(
         ViewOrientation orientation, ViewBounds bounds);
+#if !defined(LYRA_USE_METAL)
+    bool containsComponent(const void* component) const;
+#endif
 
     // On macOS these are C++ handles for Swift-owned view records; elsewhere
     // the C++ map also tracks the occupied regions.

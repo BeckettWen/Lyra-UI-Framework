@@ -74,9 +74,15 @@ public:
     VkSampler sampler() const { return m_uploaded.sampler; }
     VkDeviceMemory memory() const { return m_uploaded.memory; }
     int uploadedLayerCount() const { return m_uploaded.layerCount; }
-    VkFormat format() const { return m_format; }
-    int width() const { return m_width; }
-    int height() const { return m_height; }
+    VkFormat format() const {
+        return m_uploaded.image != VK_NULL_HANDLE ? m_uploaded.format : m_format;
+    }
+    int width() const {
+        return m_uploaded.image != VK_NULL_HANDLE ? m_uploaded.width : m_width;
+    }
+    int height() const {
+        return m_uploaded.image != VK_NULL_HANDLE ? m_uploaded.height : m_height;
+    }
 
     // Upload all registered textures to a Vulkan 2D-array image using a
     // staging buffer. Requires a valid VkDevice, physical device, and
@@ -103,6 +109,9 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkSampler sampler = VK_NULL_HANDLE;
+        int width = 0;
+        int height = 0;
+        VkFormat format = VK_FORMAT_UNDEFINED;
         int layerCount = 0;
 
         void destroy(VkDevice device);

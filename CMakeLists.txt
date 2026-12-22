@@ -414,4 +414,19 @@ if(BUILD_TESTING)
         target_compile_definitions(view_layout_test PRIVATE LYRA_USE_METAL=1)
     endif()
     add_test(NAME view_layout COMMAND view_layout_test)
+
+    add_executable(window_test
+        src/core/Window.cpp
+        tests/WindowTest.cpp
+    )
+    target_include_directories(window_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(window_test PRIVATE glfw)
+    add_test(NAME window COMMAND window_test)
+
+    add_executable(texture_test
+        src/core/Texture.cpp
+        tests/TextureTest.cpp
+    )
+    target_include_directories(texture_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME texture COMMAND texture_test)
 endif()
