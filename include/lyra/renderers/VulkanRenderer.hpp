@@ -158,9 +158,10 @@ private:
     bool frameUsesOffscreen() const;
     void drawBatches(uint32_t imageIndex, uint32_t frameIndex, bool useOffscreen);
     void uploadFrameBuffers(uint32_t frameIndex);
-    bool blurSceneBackdrop(VkCommandBuffer commandBuffer, float x, float y,
-                           float width, float height, float radius);
-    void beginSceneRendering(VkCommandBuffer commandBuffer,
+    bool blurSceneBackdrop(VkCommandBuffer commandBuffer, uint32_t frameIndex,
+                           float x, float y, float width, float height,
+                           float radius);
+    void beginSceneRendering(VkCommandBuffer commandBuffer, uint32_t frameIndex,
                              VkAttachmentLoadOp loadOp);
     void transitionImage(VkCommandBuffer commandBuffer, VkImage image,
                          VkImageLayout oldLayout, VkImageLayout newLayout,
@@ -190,29 +191,17 @@ private:
     VkFormat m_swapchainFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D m_swapchainExtent = {};
 
-    // Rendering goes through an offscreen image when either backdrop feature
-    // is built. This lets in-app blur sample prior UI and lets macOS present a
-    // transparent frame over NSVisualEffectView.
-    VkImage m_sceneImage = VK_NULL_HANDLE;
-    VkDeviceMemory m_sceneImageMemory = VK_NULL_HANDLE;
-    VkImageView m_sceneImageView = VK_NULL_HANDLE;
-    bool m_sceneImageInitialized = false;
+    // Rendering goes through per-frame offscreen images when either backdrop
+    // feature is built. This lets in-app blur sample prior UI and lets macOS
+    // present a transparent frame over NSVisualEffectView without stalling
+    // pipelined frames in flight.
+    VkExtent2D m_blurExtent = {};
     std::vector<bool> m_swapchainImageInitialized;
     bool m_swapchainUsesPremultipliedAlpha = true;
 
-    VkImage m_blurScratchImage = VK_NULL_HANDLE;
-    VkDeviceMemory m_blurScratchMemory = VK_NULL_HANDLE;
-    VkImageView m_blurScratchView = VK_NULL_HANDLE;
-    VkImage m_blurredImage = VK_NULL_HANDLE;
-    VkDeviceMemory m_blurredImageMemory = VK_NULL_HANDLE;
-    VkImageView m_blurredImageView = VK_NULL_HANDLE;
-    bool m_blurImagesInitialized = false;
     VkSampler m_backdropSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_backdropDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_backdropDescriptorPool = VK_NULL_HANDLE;
-    VkDescriptorSet m_sceneDescriptorSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_scratchDescriptorSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_blurredDescriptorSet = VK_NULL_HANDLE;
     VkPipelineLayout m_backdropPipelineLayout = VK_NULL_HANDLE;
     VkPipeline m_backdropPipeline = VK_NULL_HANDLE;
 
@@ -286,6 +275,23 @@ private:
         VkBuffer textIndexBuffer = VK_NULL_HANDLE;
         VkDeviceMemory textIndexBufferMemory = VK_NULL_HANDLE;
         uint32_t* textIndexMapped = nullptr;
+
+        VkImage sceneImage = VK_NULL_HANDLE;
+        VkDeviceMemory sceneImageMemory = VK_NULL_HANDLE;
+        VkImageView sceneImageView = VK_NULL_HANDLE;
+        bool sceneImageInitialized = false;
+
+        VkImage blurScratchImage = VK_NULL_HANDLE;
+        VkDeviceMemory blurScratchMemory = VK_NULL_HANDLE;
+        VkImageView blurScratchView = VK_NULL_HANDLE;
+        VkImage blurredImage = VK_NULL_HANDLE;
+        VkDeviceMemory blurredImageMemory = VK_NULL_HANDLE;
+        VkImageView blurredImageView = VK_NULL_HANDLE;
+        bool blurImagesInitialized = false;
+
+        VkDescriptorSet sceneDescriptorSet = VK_NULL_HANDLE;
+        VkDescriptorSet scratchDescriptorSet = VK_NULL_HANDLE;
+        VkDescriptorSet blurredDescriptorSet = VK_NULL_HANDLE;
 
         uint64_t rectangleRevision = 0;
         uint64_t textRevision = 0;

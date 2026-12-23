@@ -85,18 +85,20 @@ fragment float4 lyraBlurFragment(
     texture2d<float> source [[texture(0)]],
     sampler sourceSampler [[sampler(0)]],
     constant BlurUniforms& blur [[buffer(0)]]) {
+    constexpr float weights[9] = {
+        0.02763055, 0.06628225, 0.12383154, 0.18017382,
+        0.20416369,
+        0.18017382, 0.12383154, 0.06628225, 0.02763055
+    };
     float2 axis = blur.horizontal != 0
         ? float2(1.0 / blur.viewportSize.x, 0.0)
         : float2(0.0, 1.0 / blur.viewportSize.y);
     float sigma = max(blur.sigma, 0.5);
     float4 total = float4(0.0);
-    float weightTotal = 0.0;
     for (int tap = -4; tap <= 4; ++tap) {
-        float normalizedOffset = float(tap) * 0.5;
-        float weight = exp(-0.5 * normalizedOffset * normalizedOffset);
         total += source.sample(sourceSampler,
-                               input.uv + axis * float(tap) * sigma * 0.5) * weight;
-        weightTotal += weight;
+                               input.uv + axis * float(tap) * sigma * 0.5) *
+                 weights[tap + 4];
     }
-    return total / weightTotal;
+    return total;
 }

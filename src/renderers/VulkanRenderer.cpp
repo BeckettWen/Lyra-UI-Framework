@@ -265,15 +265,19 @@ void VulkanRenderer::cleanupSwapchain() {
         if (memory != VK_NULL_HANDLE) vkFreeMemory(m_device, memory, nullptr);
         memory = VK_NULL_HANDLE;
     };
-    destroyOffscreenImage(m_sceneImage, m_sceneImageView, m_sceneImageMemory);
+    for (FrameResources& frame : m_frames) {
+        destroyOffscreenImage(frame.sceneImage, frame.sceneImageView,
+                              frame.sceneImageMemory);
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
-    destroyOffscreenImage(m_blurScratchImage, m_blurScratchView,
-                          m_blurScratchMemory);
-    destroyOffscreenImage(m_blurredImage, m_blurredImageView,
-                          m_blurredImageMemory);
+        destroyOffscreenImage(frame.blurScratchImage, frame.blurScratchView,
+                              frame.blurScratchMemory);
+        destroyOffscreenImage(frame.blurredImage, frame.blurredImageView,
+                              frame.blurredImageMemory);
 #endif
-    m_sceneImageInitialized = false;
-    m_blurImagesInitialized = false;
+        frame.sceneImageInitialized = false;
+        frame.blurImagesInitialized = false;
+    }
+    m_blurExtent = {};
     m_swapchainImageInitialized.clear();
 #endif
     for (auto iv : m_swapchainImageViews)
@@ -298,8 +302,34 @@ bool VulkanRenderer::createInstance() {
     }
 
     std::vector<const char*> extensions(glfwExts, glfwExts + glfwExtCount);
-    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-    extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+    uint32_t availableExtCount = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &availableExtCount, nullptr);
+    std::vector<VkExtensionProperties> availableExts(availableExtCount);
+    if (availableExtCount > 0) {
+        vkEnumerateInstanceExtensionProperties(nullptr, &availableExtCount,
+                                               availableExts.data());
+    }
+
+    auto hasInstanceExt = [&](const char* name) {
+        return std::any_of(availableExts.begin(), availableExts.end(),
+                           [&](const VkExtensionProperties& ext) {
+                               return std::strcmp(ext.extensionName, name) == 0;
+                           });
+    };
+    auto hasEnabledExt = [&](const char* name) {
+        return std::any_of(extensions.begin(), extensions.end(),
+                           [&](const char* ext) {
+                               return std::strcmp(ext, name) == 0;
+                           });
+    };
+
+    const bool portabilityEnumerationSupported =
+        hasInstanceExt(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    if (portabilityEnumerationSupported &&
+        !hasEnabledExt(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    }
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -308,14 +338,16 @@ bool VulkanRenderer::createInstance() {
         lyra::version::major, lyra::version::minor, lyra::version::patch);
     appInfo.pEngineName = "Lyra / Cloudsdale";
     appInfo.engineVersion = appInfo.applicationVersion;
-    appInfo.apiVersion = VK_API_VERSION_1_4;
+    appInfo.apiVersion = VK_API_VERSION_1_3;
 
     VkInstanceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
     createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     createInfo.ppEnabledExtensionNames = extensions.data();
-    createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    if (portabilityEnumerationSupported) {
+        createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
 
     VkResult res = vkCreateInstance(&createInfo, nullptr, &m_instance);
     return checkValidationResult(res, "vkCreateInstance");
@@ -336,6 +368,38 @@ bool VulkanRenderer::pickPhysicalDevice() {
         vkGetPhysicalDeviceProperties(d, &props);
         std::cout << "Renderer: physical device: " << props.deviceName << "\n";
 
+        if (props.apiVersion < VK_API_VERSION_1_3) {
+            continue;
+        }
+
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(d, nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> availableDeviceExts(extCount);
+        if (extCount > 0) {
+            vkEnumerateDeviceExtensionProperties(d, nullptr, &extCount,
+                                                 availableDeviceExts.data());
+        }
+        const bool hasSwapchain = std::any_of(
+            availableDeviceExts.begin(), availableDeviceExts.end(),
+            [](const VkExtensionProperties& ext) {
+                return std::strcmp(ext.extensionName,
+                                   VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+            });
+        if (!hasSwapchain) {
+            continue;
+        }
+
+        VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeatures{};
+        dynamicRenderingFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+        VkPhysicalDeviceFeatures2 features2{};
+        features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features2.pNext = &dynamicRenderingFeatures;
+        vkGetPhysicalDeviceFeatures2(d, &features2);
+        if (!dynamicRenderingFeatures.dynamicRendering) {
+            continue;
+        }
+
         uint32_t qfCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(d, &qfCount, nullptr);
         std::vector<VkQueueFamilyProperties> qfs(qfCount);
@@ -354,7 +418,8 @@ bool VulkanRenderer::pickPhysicalDevice() {
     }
 
     if (m_physicalDevice == VK_NULL_HANDLE) {
-        std::cerr << "Renderer: no suitable physical device (graphics+present)\n";
+        std::cerr << "Renderer: no suitable physical device "
+                     "(Vulkan 1.3, swapchain, dynamicRendering, graphics+present)\n";
         return false;
     }
     return true;
@@ -363,8 +428,23 @@ bool VulkanRenderer::pickPhysicalDevice() {
 bool VulkanRenderer::createLogicalDevice() {
     std::vector<const char*> deviceExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        "VK_KHR_portability_subset",
     };
+
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> availableDeviceExts(extCount);
+    if (extCount > 0) {
+        vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &extCount,
+                                             availableDeviceExts.data());
+    }
+    const bool hasPortabilitySubset = std::any_of(
+        availableDeviceExts.begin(), availableDeviceExts.end(),
+        [](const VkExtensionProperties& ext) {
+            return std::strcmp(ext.extensionName, "VK_KHR_portability_subset") == 0;
+        });
+    if (hasPortabilitySubset) {
+        deviceExtensions.push_back("VK_KHR_portability_subset");
+    }
 
     float queuePriority = 1.0f;
     VkDeviceQueueCreateInfo queueCreate{};
@@ -374,9 +454,14 @@ bool VulkanRenderer::createLogicalDevice() {
     queueCreate.pQueuePriorities = &queuePriority;
 
     VkPhysicalDeviceFeatures deviceFeatures{};
+    VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeatures{};
+    dynamicRenderingFeatures.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+    dynamicRenderingFeatures.dynamicRendering = VK_TRUE;
 
     VkDeviceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    createInfo.pNext = &dynamicRenderingFeatures;
     createInfo.pQueueCreateInfos = &queueCreate;
     createInfo.queueCreateInfoCount = 1;
     createInfo.pEnabledFeatures = &deviceFeatures;
@@ -633,15 +718,16 @@ bool VulkanRenderer::createGraphicsPipeline(const std::string& shaderDir) {
     VkPipelineShaderStageCreateInfo stages[2] = {vertStage, fragStage};
 
     // Vertex input: binding 0, stride 9 floats = 36 bytes.
-    //   loc 0: pos  vec2  (offset 0)
-    //   loc 1: color vec4 (offset 8)
+    //   loc 0: pos   vec2  (offset 0)
+    //   loc 1: color vec4  (offset 8)
     //   loc 2: uv    vec2  (offset 24)
+    //   loc 3: layer float (offset 32)
     VkVertexInputBindingDescription bindingDesc{};
     bindingDesc.binding = 0;
     bindingDesc.stride = 9 * sizeof(float);
     bindingDesc.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attrDesc[3] = {};
+    VkVertexInputAttributeDescription attrDesc[4] = {};
     attrDesc[0].binding = 0; attrDesc[0].location = 0;
     attrDesc[0].format = VK_FORMAT_R32G32_SFLOAT;
     attrDesc[0].offset = 0;
@@ -651,12 +737,15 @@ bool VulkanRenderer::createGraphicsPipeline(const std::string& shaderDir) {
     attrDesc[2].binding = 0; attrDesc[2].location = 2;
     attrDesc[2].format = VK_FORMAT_R32G32_SFLOAT;
     attrDesc[2].offset = 6 * sizeof(float);
+    attrDesc[3].binding = 0; attrDesc[3].location = 3;
+    attrDesc[3].format = VK_FORMAT_R32_SFLOAT;
+    attrDesc[3].offset = 8 * sizeof(float);
 
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &bindingDesc;
-    vi.vertexAttributeDescriptionCount = 3;
+    vi.vertexAttributeDescriptionCount = 4;
     vi.pVertexAttributeDescriptions = attrDesc;
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
@@ -811,13 +900,13 @@ bool VulkanRenderer::createOffscreenImages() {
         return false;
     }
 
-    auto createImage = [this](VkImage& image, VkDeviceMemory& memory,
-                              VkImageView& view) -> bool {
+    auto createImage = [this](VkExtent2D extent, VkImage& image,
+                              VkDeviceMemory& memory, VkImageView& view) -> bool {
         VkImageCreateInfo imageInfo{};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
         imageInfo.format = m_swapchainFormat;
-        imageInfo.extent = {m_swapchainExtent.width, m_swapchainExtent.height, 1};
+        imageInfo.extent = {extent.width, extent.height, 1};
         imageInfo.mipLevels = 1;
         imageInfo.arrayLayers = 1;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -855,15 +944,24 @@ bool VulkanRenderer::createOffscreenImages() {
         return vkCreateImageView(m_device, &viewInfo, nullptr, &view) == VK_SUCCESS;
     };
 
-    if (!createImage(m_sceneImage, m_sceneImageMemory, m_sceneImageView))
-        return false;
+    m_blurExtent = {
+        std::max(m_swapchainExtent.width / 2u, 1u),
+        std::max(m_swapchainExtent.height / 2u, 1u),
+    };
+    for (FrameResources& frame : m_frames) {
+        if (!createImage(m_swapchainExtent, frame.sceneImage,
+                         frame.sceneImageMemory, frame.sceneImageView))
+            return false;
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
-    if (!createImage(m_blurScratchImage, m_blurScratchMemory, m_blurScratchView) ||
-        !createImage(m_blurredImage, m_blurredImageMemory, m_blurredImageView))
-        return false;
+        if (!createImage(m_blurExtent, frame.blurScratchImage,
+                         frame.blurScratchMemory, frame.blurScratchView) ||
+            !createImage(m_blurExtent, frame.blurredImage,
+                         frame.blurredImageMemory, frame.blurredImageView))
+            return false;
 #endif
-    m_sceneImageInitialized = false;
-    m_blurImagesInitialized = false;
+        frame.sceneImageInitialized = false;
+        frame.blurImagesInitialized = false;
+    }
     m_swapchainImageInitialized.assign(m_swapchainImages.size(), false);
     return updateBackdropDescriptorSets();
 }
@@ -895,34 +993,35 @@ bool VulkanRenderer::createBackdropBlurResources() {
                                     &m_backdropDescriptorSetLayout) != VK_SUCCESS)
         return false;
 
+    constexpr uint32_t setsPerFrame = 3;
+    constexpr uint32_t totalSets = setsPerFrame * MAX_FRAMES_IN_FLIGHT;
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = 3;
+    poolSize.descriptorCount = totalSets;
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = 3;
+    poolInfo.maxSets = totalSets;
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &poolSize;
     if (vkCreateDescriptorPool(m_device, &poolInfo, nullptr,
                                &m_backdropDescriptorPool) != VK_SUCCESS)
         return false;
 
-    const VkDescriptorSetLayout layouts[3] = {
-        m_backdropDescriptorSetLayout,
-        m_backdropDescriptorSetLayout,
-        m_backdropDescriptorSetLayout,
-    };
-    VkDescriptorSet sets[3]{};
+    std::array<VkDescriptorSetLayout, totalSets> layouts{};
+    layouts.fill(m_backdropDescriptorSetLayout);
+    std::array<VkDescriptorSet, totalSets> sets{};
     VkDescriptorSetAllocateInfo allocation{};
     allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocation.descriptorPool = m_backdropDescriptorPool;
-    allocation.descriptorSetCount = 3;
-    allocation.pSetLayouts = layouts;
-    if (vkAllocateDescriptorSets(m_device, &allocation, sets) != VK_SUCCESS)
+    allocation.descriptorSetCount = totalSets;
+    allocation.pSetLayouts = layouts.data();
+    if (vkAllocateDescriptorSets(m_device, &allocation, sets.data()) != VK_SUCCESS)
         return false;
-    m_sceneDescriptorSet = sets[0];
-    m_scratchDescriptorSet = sets[1];
-    m_blurredDescriptorSet = sets[2];
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        m_frames[i].sceneDescriptorSet = sets[i * setsPerFrame + 0];
+        m_frames[i].scratchDescriptorSet = sets[i * setsPerFrame + 1];
+        m_frames[i].blurredDescriptorSet = sets[i * setsPerFrame + 2];
+    }
 
     if (!updateBackdropDescriptorSets()) return false;
     return createBackdropBlurPipeline();
@@ -930,35 +1029,38 @@ bool VulkanRenderer::createBackdropBlurResources() {
 
 bool VulkanRenderer::updateBackdropDescriptorSets() {
     if (m_device == VK_NULL_HANDLE ||
-        m_backdropDescriptorPool == VK_NULL_HANDLE ||
-        m_sceneImageView == VK_NULL_HANDLE)
+        m_backdropDescriptorPool == VK_NULL_HANDLE)
         return true;
 
-    VkDescriptorImageInfo imageInfos[3]{};
-    imageInfos[0] = {m_backdropSampler, m_sceneImageView,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    for (FrameResources& frame : m_frames) {
+        if (frame.sceneImageView == VK_NULL_HANDLE) continue;
+        VkDescriptorImageInfo imageInfos[3]{};
+        imageInfos[0] = {m_backdropSampler, frame.sceneImageView,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
-    imageInfos[1] = {m_backdropSampler, m_blurScratchView,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    imageInfos[2] = {m_backdropSampler, m_blurredImageView,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imageInfos[1] = {m_backdropSampler, frame.blurScratchView,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imageInfos[2] = {m_backdropSampler, frame.blurredImageView,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 #else
-    imageInfos[1] = imageInfos[0];
-    imageInfos[2] = imageInfos[0];
+        imageInfos[1] = imageInfos[0];
+        imageInfos[2] = imageInfos[0];
 #endif
 
-    const VkDescriptorSet sets[3] = {
-        m_sceneDescriptorSet, m_scratchDescriptorSet, m_blurredDescriptorSet};
-    VkWriteDescriptorSet writes[3]{};
-    for (uint32_t i = 0; i < 3; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = sets[i];
-        writes[i].dstBinding = 0;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo = &imageInfos[i];
+        const VkDescriptorSet sets[3] = {
+            frame.sceneDescriptorSet, frame.scratchDescriptorSet,
+            frame.blurredDescriptorSet};
+        VkWriteDescriptorSet writes[3]{};
+        for (uint32_t i = 0; i < 3; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = sets[i];
+            writes[i].dstBinding = 0;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &imageInfos[i];
+        }
+        vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
     }
-    vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
     return true;
 }
 
@@ -1073,9 +1175,11 @@ void VulkanRenderer::destroyBackdropBlurResources() {
     if (m_backdropDescriptorPool != VK_NULL_HANDLE)
         vkDestroyDescriptorPool(m_device, m_backdropDescriptorPool, nullptr);
     m_backdropDescriptorPool = VK_NULL_HANDLE;
-    m_sceneDescriptorSet = VK_NULL_HANDLE;
-    m_scratchDescriptorSet = VK_NULL_HANDLE;
-    m_blurredDescriptorSet = VK_NULL_HANDLE;
+    for (FrameResources& frame : m_frames) {
+        frame.sceneDescriptorSet = VK_NULL_HANDLE;
+        frame.scratchDescriptorSet = VK_NULL_HANDLE;
+        frame.blurredDescriptorSet = VK_NULL_HANDLE;
+    }
     if (m_backdropDescriptorSetLayout != VK_NULL_HANDLE)
         vkDestroyDescriptorSetLayout(m_device, m_backdropDescriptorSetLayout, nullptr);
     m_backdropDescriptorSetLayout = VK_NULL_HANDLE;
@@ -2111,10 +2215,11 @@ void VulkanRenderer::transitionImage(VkCommandBuffer commandBuffer, VkImage imag
 
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
 void VulkanRenderer::beginSceneRendering(VkCommandBuffer commandBuffer,
+                                         uint32_t frameIndex,
                                          VkAttachmentLoadOp loadOp) {
     VkRenderingAttachmentInfo colorAttachment{};
     colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    colorAttachment.imageView = m_sceneImageView;
+    colorAttachment.imageView = m_frames[frameIndex].sceneImageView;
     colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colorAttachment.loadOp = loadOp;
     colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2145,8 +2250,10 @@ void VulkanRenderer::beginSceneRendering(VkCommandBuffer commandBuffer,
 
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
 bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
+                                       uint32_t frameIndex,
                                        float x, float y, float width,
                                        float height, float radius) {
+    FrameResources& frame = m_frames[frameIndex];
     const float scaleX = m_winWidth > 0
         ? static_cast<float>(m_swapchainExtent.width) / m_winWidth : 1.0f;
     const float scaleY = m_winHeight > 0
@@ -2162,28 +2269,38 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
     if (right <= left || bottom <= top || !std::isfinite(radius) || radius <= 0.0f)
         return true;
 
+    const int blurW = static_cast<int>(m_blurExtent.width);
+    const int blurH = static_cast<int>(m_blurExtent.height);
+    const int blurLeft = left / 2;
+    const int blurTop = top / 2;
+    const int blurRight = std::min((right + 1) / 2, blurW);
+    const int blurBottom = std::min((bottom + 1) / 2, blurH);
+    if (blurRight <= blurLeft || blurBottom <= blurTop) return true;
+
     // The active render pass is ended so the scene can be sampled. The blur is
-    // a separable 9-tap Gaussian (horizontal then vertical), then only the
-    // component's scissor/mask is replaced with its blurred backdrop.
+    // a half-resolution separable 9-tap Gaussian (horizontal then vertical),
+    // then only the component's scissor/mask is replaced with its blurred backdrop.
     vkCmdEndRendering(commandBuffer);
-    transitionImage(commandBuffer, m_sceneImage,
+    transitionImage(commandBuffer, frame.sceneImage,
                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                     VK_ACCESS_SHADER_READ_BIT);
-    m_sceneImageInitialized = true;
+    frame.sceneImageInitialized = true;
 
-    const float sigmaX = std::clamp(radius * scaleX, 0.5f, 64.0f);
-    const float sigmaY = std::clamp(radius * scaleY, 0.5f, 64.0f);
+    const float sigmaX = std::clamp(radius * scaleX * 0.5f, 0.5f, 32.0f);
+    const float sigmaY = std::clamp(radius * scaleY * 0.5f, 0.5f, 32.0f);
     const int verticalPadding = static_cast<int>(std::ceil(sigmaY * 2.0f));
-    VkRect2D horizontalScissor{{left, std::max(0, top - verticalPadding)},
-        {static_cast<uint32_t>(right - left),
-         static_cast<uint32_t>(std::min(static_cast<int>(m_swapchainExtent.height),
-                                        bottom + verticalPadding) -
-                               std::max(0, top - verticalPadding))}};
-    VkRect2D verticalScissor{{left, top},
+    VkRect2D horizontalScissor{{blurLeft, std::max(0, blurTop - verticalPadding)},
+        {static_cast<uint32_t>(blurRight - blurLeft),
+         static_cast<uint32_t>(std::min(blurH, blurBottom + verticalPadding) -
+                               std::max(0, blurTop - verticalPadding))}};
+    VkRect2D blurVerticalScissor{{blurLeft, blurTop},
+        {static_cast<uint32_t>(blurRight - blurLeft),
+         static_cast<uint32_t>(blurBottom - blurTop)}};
+    VkRect2D fullResScissor{{left, top},
         {static_cast<uint32_t>(right - left),
          static_cast<uint32_t>(bottom - top)}};
 
@@ -2196,14 +2313,14 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo rendering{};
         rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-        rendering.renderArea = {{0, 0}, m_swapchainExtent};
+        rendering.renderArea = {{0, 0}, m_blurExtent};
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &attachment;
         vkCmdBeginRendering(commandBuffer, &rendering);
         VkViewport viewport{};
-        viewport.width = static_cast<float>(m_swapchainExtent.width);
-        viewport.height = static_cast<float>(m_swapchainExtent.height);
+        viewport.width = static_cast<float>(m_blurExtent.width);
+        viewport.height = static_cast<float>(m_blurExtent.height);
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
         vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
@@ -2227,8 +2344,8 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 m_backdropPipelineLayout, 0, 1, &source, 0, nullptr);
         struct BlurPush { float texelX, texelY, sigma, horizontal; } push{
-            1.0f / static_cast<float>(m_swapchainExtent.width),
-            1.0f / static_cast<float>(m_swapchainExtent.height),
+            1.0f / static_cast<float>(m_blurExtent.width),
+            1.0f / static_cast<float>(m_blurExtent.height),
             sigma,
             horizontal,
         };
@@ -2245,15 +2362,15 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
                         VK_ACCESS_SHADER_READ_BIT);
     };
 
-    runBlurPass(m_blurScratchImage, m_blurScratchView,
-                m_blurImagesInitialized, m_sceneDescriptorSet, sigmaX, 1.0f,
-                horizontalScissor);
-    runBlurPass(m_blurredImage, m_blurredImageView,
-                m_blurImagesInitialized, m_scratchDescriptorSet, sigmaY, 0.0f,
-                verticalScissor);
-    m_blurImagesInitialized = true;
+    runBlurPass(frame.blurScratchImage, frame.blurScratchView,
+                frame.blurImagesInitialized, frame.sceneDescriptorSet,
+                sigmaX, 1.0f, horizontalScissor);
+    runBlurPass(frame.blurredImage, frame.blurredImageView,
+                frame.blurImagesInitialized, frame.scratchDescriptorSet,
+                sigmaY, 0.0f, blurVerticalScissor);
+    frame.blurImagesInitialized = true;
 
-    transitionImage(commandBuffer, m_sceneImage,
+    transitionImage(commandBuffer, frame.sceneImage,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -2261,14 +2378,14 @@ bool VulkanRenderer::blurSceneBackdrop(VkCommandBuffer commandBuffer,
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    beginSceneRendering(commandBuffer, VK_ATTACHMENT_LOAD_OP_LOAD);
+    beginSceneRendering(commandBuffer, frameIndex, VK_ATTACHMENT_LOAD_OP_LOAD);
 
-    vkCmdSetScissor(commandBuffer, 0, 1, &verticalScissor);
+    vkCmdSetScissor(commandBuffer, 0, 1, &fullResScissor);
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       m_backdropPipeline);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             m_backdropPipelineLayout, 0, 1,
-                            &m_blurredDescriptorSet, 0, nullptr);
+                            &frame.blurredDescriptorSet, 0, nullptr);
     struct BlurPush { float texelX, texelY, sigma, horizontal; } samplePush{
         1.0f / static_cast<float>(m_swapchainExtent.width),
         1.0f / static_cast<float>(m_swapchainExtent.height),
@@ -2306,7 +2423,7 @@ bool VulkanRenderer::frameUsesOffscreen() const {
 
 void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
                                  bool useOffscreen) {
-    const FrameResources& frame = m_frames[frameIndex];
+    FrameResources& frame = m_frames[frameIndex];
     VkCommandBuffer commandBuffer = frame.commandBuffer;
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -2318,29 +2435,25 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
 
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
     if (useOffscreen) {
-        transitionImage(commandBuffer, m_sceneImage,
-                        m_sceneImageInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                                : VK_IMAGE_LAYOUT_UNDEFINED,
+        transitionImage(commandBuffer, frame.sceneImage,
+                        frame.sceneImageInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        m_sceneImageInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                        m_sceneImageInitialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+                        frame.sceneImageInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        frame.sceneImageInitialized ? VK_ACCESS_SHADER_READ_BIT : 0,
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-        beginSceneRendering(commandBuffer, VK_ATTACHMENT_LOAD_OP_CLEAR);
+        beginSceneRendering(commandBuffer, frameIndex, VK_ATTACHMENT_LOAD_OP_CLEAR);
     } else
 #else
     (void)useOffscreen;
 #endif
     {
-        const bool initialized = imageIndex < m_swapchainImageInitialized.size() &&
-                                 m_swapchainImageInitialized[imageIndex];
         transitionImage(commandBuffer, m_swapchainImages[imageIndex],
-                        initialized ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-                                    : VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        initialized ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-                                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         VkRenderingAttachmentInfo directAttachment{};
@@ -2367,6 +2480,20 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
         vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
     }
 
+    struct RectanglePushConstants {
+        float viewport[2];
+        float scale[2];
+        int32_t layerCount;
+    };
+    static_assert(sizeof(RectanglePushConstants) == 20,
+                  "Push constants must match textured.frag layout");
+    const RectanglePushConstants rectanglePushConstants{
+        {static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight)},
+        {m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
+         m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f},
+        m_textureManager->uploadedLayerCount(),
+    };
+    bool rectanglePipelineBound = false;
     uint32_t visibleRectangleIndex = 0;
     for (size_t listIndex = 0; listIndex < m_rectangles.size();) {
         const Rectangle* rectangle = m_rectangles[listIndex];
@@ -2393,44 +2520,34 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
                 nextHasBlur = next->backdropBlurEnabled;
 #endif
-                if (nextHasBlur || next->textureLayer != rectangle->textureLayer)
-                    break;
+                if (nextHasBlur) break;
                 ++rectangleCount;
                 ++nextListIndex;
             }
         }
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
-        if (blurThisRectangle)
-            blurSceneBackdrop(commandBuffer, rectangle->x, rectangle->y,
-                              rectangle->width, rectangle->height,
+        if (blurThisRectangle) {
+            blurSceneBackdrop(commandBuffer, frameIndex, rectangle->x,
+                              rectangle->y, rectangle->width, rectangle->height,
                               rectangle->backdropBlurRadius);
+            rectanglePipelineBound = false;
+        }
 #endif
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                m_pipelineLayout, 0, 1, &m_descriptorSet,
-                                0, nullptr);
-        VkDeviceSize vertexOffset = 0;
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer,
-                               &vertexOffset);
-        vkCmdBindIndexBuffer(commandBuffer, frame.indexBuffer, 0,
-                             VK_INDEX_TYPE_UINT32);
-        struct RectanglePushConstants {
-            float viewport[2];
-            float scale[2];
-            int32_t layer;
-        };
-        static_assert(sizeof(RectanglePushConstants) == 20,
-                      "Push constants must match textured.frag layout");
-        const RectanglePushConstants rectanglePushConstants{
-            {static_cast<float>(m_fbWidth), static_cast<float>(m_fbHeight)},
-            {m_winWidth > 0 ? static_cast<float>(m_fbWidth) / m_winWidth : 1.0f,
-             m_winHeight > 0 ? static_cast<float>(m_fbHeight) / m_winHeight : 1.0f},
-            rectangle->textureLayer < m_textureManager->uploadedLayerCount()
-                ? rectangle->textureLayer : -1,
-        };
-        vkCmdPushConstants(commandBuffer, m_pipelineLayout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(rectanglePushConstants), &rectanglePushConstants);
+        if (!rectanglePipelineBound) {
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    m_pipelineLayout, 0, 1, &m_descriptorSet,
+                                    0, nullptr);
+            VkDeviceSize vertexOffset = 0;
+            vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer,
+                                   &vertexOffset);
+            vkCmdBindIndexBuffer(commandBuffer, frame.indexBuffer, 0,
+                                 VK_INDEX_TYPE_UINT32);
+            vkCmdPushConstants(commandBuffer, m_pipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(rectanglePushConstants), &rectanglePushConstants);
+            rectanglePipelineBound = true;
+        }
         vkCmdDrawIndexed(commandBuffer, rectangleCount * 6, 1,
                          visibleRectangleIndex * 6, 0, 0);
         visibleRectangleIndex += rectangleCount;
@@ -2453,7 +2570,7 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
 #if defined(LYRA_ENABLE_BACKDROP_BLUR)
         blurThisText = useOffscreen && textDraw.backdropBlurEnabled;
         if (blurThisText) {
-            blurSceneBackdrop(commandBuffer, textDraw.x, textDraw.y,
+            blurSceneBackdrop(commandBuffer, frameIndex, textDraw.x, textDraw.y,
                               textDraw.width, textDraw.height,
                               textDraw.backdropBlurRadius);
             textPipelineBound = false;
@@ -2501,22 +2618,19 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
 #if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
     if (useOffscreen) {
         vkCmdEndRendering(commandBuffer);
-        transitionImage(commandBuffer, m_sceneImage,
+        transitionImage(commandBuffer, frame.sceneImage,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                         VK_ACCESS_SHADER_READ_BIT);
-        m_sceneImageInitialized = true;
+        frame.sceneImageInitialized = true;
 
-        const VkImageLayout oldSwapchainLayout = m_swapchainImageInitialized[imageIndex]
-            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
         transitionImage(commandBuffer, m_swapchainImages[imageIndex],
-                        oldSwapchainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        m_swapchainImageInitialized[imageIndex]
-                            ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-                            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         VkRenderingAttachmentInfo presentAttachment{};
@@ -2544,7 +2658,7 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
                           m_backdropPipeline);
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 m_backdropPipelineLayout, 0, 1,
-                                &m_sceneDescriptorSet, 0, nullptr);
+                                &frame.sceneDescriptorSet, 0, nullptr);
         struct CompositePush { float texelX, texelY, sigma, horizontal; } compositePush{
             1.0f / static_cast<float>(m_swapchainExtent.width),
             1.0f / static_cast<float>(m_swapchainExtent.height), 0.0f,
@@ -2585,6 +2699,8 @@ void VulkanRenderer::drawBatches(uint32_t imageIndex, uint32_t frameIndex,
 bool VulkanRenderer::drawFrame() {
     if (!m_valid) return false;
     syncMenus();
+    processMouseMove();
+    syncMenus();
     if (!m_needsRedraw && !hasActiveAnimations()) return true;
     if (m_fbWidth <= 0 || m_fbHeight <= 0) {
         m_needsRedraw = false;
@@ -2620,22 +2736,6 @@ bool VulkanRenderer::drawFrame() {
     }
     buildTextBatch();
     const bool useOffscreen = frameUsesOffscreen();
-
-#if defined(LYRA_ENABLE_OFFSCREEN_RENDERING)
-    // Only serialize in-flight frames when the shared offscreen attachments are
-    // actually used by this frame.
-    if (useOffscreen) {
-        for (uint32_t index = 0; index < MAX_FRAMES_IN_FLIGHT; ++index) {
-            if (index == frameIndex ||
-                m_frames[index].inFlightFence == VK_NULL_HANDLE)
-                continue;
-            res = vkWaitForFences(m_device, 1, &m_frames[index].inFlightFence,
-                                  VK_TRUE, UINT64_MAX);
-            if (!checkValidationResult(res, "vkWaitForFences(offscreen)"))
-                return false;
-        }
-    }
-#endif
 
     uint32_t imageIndex = 0;
     res = vkAcquireNextImageKHR(m_device, m_swapchain, UINT64_MAX,
@@ -2900,16 +3000,20 @@ void VulkanRenderer::signal(RendererSignal signalType, double x, double y) {
             m_cursorX = x;
             m_cursorY = y;
             m_cursorModified = true;
-            m_needsRedraw = true;
         }
         break;
     case RendererSignal::CursorLeft:
         if (m_cursorInside) {
             m_cursorInside = false;
             m_cursorModified = false;
-            for (Menu* menu : m_menus)
-                if (menu) menu->clearHover();
-            m_needsRedraw = true;
+            bool hoverChanged = false;
+            for (Menu* menu : m_menus) {
+                if (!menu) continue;
+                const auto before = menu->revision();
+                menu->clearHover();
+                if (menu->revision() != before) hoverChanged = true;
+            }
+            if (hoverChanged) m_needsRedraw = true;
         }
         break;
     case RendererSignal::ContentChanged:

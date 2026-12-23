@@ -19,18 +19,19 @@ void main() {
         return;
     }
 
+    const float weights[9] = float[9](
+        0.02763055, 0.06628225, 0.12383154, 0.18017382,
+        0.20416369,
+        0.18017382, 0.12383154, 0.06628225, 0.02763055
+    );
     vec2 axis = (pc.horizontal > 0.5)
         ? vec2(pc.texelSize.x, 0.0)
         : vec2(0.0, pc.texelSize.y);
     float sigma = max(pc.sigma, 0.5);
     vec4 sum = vec4(0.0);
-    float weightSum = 0.0;
     for (int tap = -4; tap <= 4; ++tap) {
         float offset = float(tap) * sigma * 0.5;
-        float normalizedOffset = float(tap) * 0.5;
-        float weight = exp(-0.5 * normalizedOffset * normalizedOffset);
-        sum += texture(sourceImage, uv + axis * offset) * weight;
-        weightSum += weight;
+        sum += texture(sourceImage, uv + axis * offset) * weights[tap + 4];
     }
-    outColor = sum / weightSum;
+    outColor = sum;
 }

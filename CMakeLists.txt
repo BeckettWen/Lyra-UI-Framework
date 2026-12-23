@@ -178,19 +178,26 @@ endif()
 
 if(LYRA_ENABLE_BACKDROP_BLUR AND NOT LYRA_USE_METAL)
     target_compile_definitions(x19 PRIVATE LYRA_ENABLE_OFFSCREEN_RENDERING=1)
+endif()
+
+if(NOT LYRA_USE_METAL)
     find_program(LYRA_GLSLC_EXECUTABLE glslc
         HINTS "${Vulkan_ROOT}/bin" "$ENV{VULKAN_SDK}/bin")
     if(NOT LYRA_GLSLC_EXECUTABLE)
         message(FATAL_ERROR
-            "Backdrop rendering requires glslc from the Vulkan SDK. Set Vulkan_ROOT or VULKAN_SDK.")
+            "Vulkan rendering requires glslc from the Vulkan SDK. Set Vulkan_ROOT or VULKAN_SDK.")
     endif()
 
     set(LYRA_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/Shaders")
     file(MAKE_DIRECTORY "${LYRA_SHADER_OUTPUT_DIR}")
     file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/"
          DESTINATION "${LYRA_SHADER_OUTPUT_DIR}")
-    set(LYRA_BACKDROP_SHADER_OUTPUTS)
-    foreach(shader backdrop_blur.vert backdrop_blur.frag)
+    set(LYRA_VULKAN_SHADERS textured.vert textured.frag)
+    if(LYRA_ENABLE_BACKDROP_BLUR)
+        list(APPEND LYRA_VULKAN_SHADERS backdrop_blur.vert backdrop_blur.frag)
+    endif()
+    set(LYRA_VULKAN_SHADER_OUTPUTS)
+    foreach(shader ${LYRA_VULKAN_SHADERS})
         set(shader_output "${LYRA_SHADER_OUTPUT_DIR}/${shader}.spv")
         add_custom_command(
             OUTPUT "${shader_output}"
@@ -200,12 +207,10 @@ if(LYRA_ENABLE_BACKDROP_BLUR AND NOT LYRA_USE_METAL)
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}"
             VERBATIM
         )
-        list(APPEND LYRA_BACKDROP_SHADER_OUTPUTS "${shader_output}")
+        list(APPEND LYRA_VULKAN_SHADER_OUTPUTS "${shader_output}")
     endforeach()
-    add_custom_target(lyra_backdrop_shaders DEPENDS ${LYRA_BACKDROP_SHADER_OUTPUTS})
-    add_dependencies(x19 lyra_backdrop_shaders)
-elseif(NOT LYRA_USE_METAL)
-    set(LYRA_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Shaders")
+    add_custom_target(lyra_vulkan_shaders DEPENDS ${LYRA_VULKAN_SHADER_OUTPUTS})
+    add_dependencies(x19 lyra_vulkan_shaders)
 endif()
 
 target_include_directories(x19 PRIVATE
@@ -261,8 +266,10 @@ if(LYRA_BUILD_LIBRARY)
         target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_BACKDROP_BLUR=1)
         if(NOT LYRA_USE_METAL)
             target_compile_definitions(LyraLibrary PRIVATE LYRA_ENABLE_OFFSCREEN_RENDERING=1)
-            add_dependencies(LyraLibrary lyra_backdrop_shaders)
         endif()
+    endif()
+    if(NOT LYRA_USE_METAL)
+        add_dependencies(LyraLibrary lyra_vulkan_shaders)
     endif()
 
     target_include_directories(LyraLibrary PUBLIC

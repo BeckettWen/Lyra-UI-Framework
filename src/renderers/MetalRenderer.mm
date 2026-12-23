@@ -356,16 +356,20 @@ void MetalRenderer::signal(RendererSignal signalType, double x, double y) {
             m_cursorX = x;
             m_cursorY = y;
             m_cursorModified = true;
-            m_needsRedraw = true;
         }
         break;
     case RendererSignal::CursorLeft:
         if (m_cursorInside) {
             m_cursorInside = false;
             m_cursorModified = false;
-            for (Menu* menu : m_menus)
-                if (menu) menu->clearHover();
-            m_needsRedraw = true;
+            bool hoverChanged = false;
+            for (Menu* menu : m_menus) {
+                if (!menu) continue;
+                const auto before = menu->revision();
+                menu->clearHover();
+                if (menu->revision() != before) hoverChanged = true;
+            }
+            if (hoverChanged) m_needsRedraw = true;
         }
         break;
     case RendererSignal::ContentChanged:
@@ -731,6 +735,8 @@ void MetalRenderer::syncRectangleBatch() {
 
 bool MetalRenderer::drawFrame() {
     if (!m_context) return false;
+    syncMenus();
+    processMouseMove();
     syncMenus();
     if (!m_needsRedraw && !hasActiveAnimations()) return true;
     if (!m_texturesUploaded) {

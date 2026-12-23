@@ -80,6 +80,8 @@ private final class LyraMetalRenderer {
     var blurred: MTLTexture?
     var targetWidth = 0
     var targetHeight = 0
+    var blurWidth = 0
+    var blurHeight = 0
 
     init?(window: NSWindow, width: Int, height: Int,
           windowBlurEnabled: Bool, inAppBlurEnabled: Bool,
@@ -135,7 +137,7 @@ private final class LyraMetalRenderer {
         let metalLayer = metalView.metalLayer
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = false
+        metalLayer.framebufferOnly = true
         metalLayer.isOpaque = false
         metalLayer.presentsWithTransaction = false
         let clearColor = windowBlurEnabled
@@ -286,17 +288,27 @@ private final class LyraMetalRenderer {
         let size = view.metalLayer.drawableSize
         let targetW = max(width > 0 ? width : Int(size.width), 1)
         let targetH = max(height > 0 ? height : Int(size.height), 1)
+        let blurW = max(targetW / 2, 1)
+        let blurH = max(targetH / 2, 1)
         guard targetW != targetWidth || targetH != targetHeight ||
+              blurW != blurWidth || blurH != blurHeight ||
               scene == nil || blurScratch == nil || blurred == nil else { return true }
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+        let sceneDescriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: view.metalLayer.pixelFormat, width: targetW,
             height: targetH, mipmapped: false)
-        descriptor.storageMode = .private
-        descriptor.usage = [.renderTarget, .shaderRead]
-        guard let scene = device.makeTexture(descriptor: descriptor),
-              let scratch = device.makeTexture(descriptor: descriptor),
-              let blurred = device.makeTexture(descriptor: descriptor) else {
+        sceneDescriptor.storageMode = .private
+        sceneDescriptor.usage = [.renderTarget, .shaderRead]
+
+        let blurDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: view.metalLayer.pixelFormat, width: blurW,
+            height: blurH, mipmapped: false)
+        blurDescriptor.storageMode = .private
+        blurDescriptor.usage = [.renderTarget, .shaderRead]
+
+        guard let scene = device.makeTexture(descriptor: sceneDescriptor),
+              let scratch = device.makeTexture(descriptor: blurDescriptor),
+              let blurred = device.makeTexture(descriptor: blurDescriptor) else {
             return false
         }
         self.scene = scene
@@ -304,6 +316,8 @@ private final class LyraMetalRenderer {
         self.blurred = blurred
         targetWidth = targetW
         targetHeight = targetH
+        blurWidth = blurW
+        blurHeight = blurH
         return true
     }
 
@@ -367,6 +381,7 @@ private final class LyraMetalRenderer {
 
     private func encodeBlur(commandBuffer: MTLCommandBuffer,
                             source: MTLTexture, destination: MTLTexture,
+                            passWidth: Int, passHeight: Int,
                             sigma: Float, horizontal: Bool,
                             scissorRect: MTLScissorRect) -> Bool {
         let pass = MTLRenderPassDescriptor()
@@ -379,15 +394,15 @@ private final class LyraMetalRenderer {
         encoder.setRenderPipelineState(blurPipeline)
         encoder.setFragmentTexture(source, index: 0)
         encoder.setFragmentSamplerState(sampler, index: 0)
-        var uniforms = LyraBlurUniforms(width: Float(targetWidth),
-                                        height: Float(targetHeight),
+        var uniforms = LyraBlurUniforms(width: Float(passWidth),
+                                        height: Float(passHeight),
                                         sigma: sigma,
                                         horizontal: horizontal ? 1 : 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<LyraBlurUniforms>.stride,
                                  index: 0)
         encoder.setViewport(MTLViewport(originX: 0, originY: 0,
-                                        width: Double(targetWidth),
-                                        height: Double(targetHeight),
+                                        width: Double(passWidth),
+                                        height: Double(passHeight),
                                         znear: 0, zfar: 1))
         encoder.setScissorRect(scissorRect)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -395,51 +410,68 @@ private final class LyraMetalRenderer {
         return true
     }
 
-    private func encodeBackdrop(commandBuffer: MTLCommandBuffer,
-                                source: MTLTexture, destination: MTLTexture,
-                                region: MTLScissorRect) -> Bool {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = destination
-        pass.colorAttachments[0].loadAction = .load
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            return false
+    private func applyBlur(commandBuffer: MTLCommandBuffer,
+                           region: MTLScissorRect, radius: Float,
+                           scaleX: Float, scaleY: Float,
+                           renderTarget: MTLTexture) -> MTLRenderCommandEncoder? {
+        guard let scene, let blurScratch, let blurred else { return nil }
+        let blurLeft = region.x / 2
+        let blurTop = region.y / 2
+        let blurRight = min((region.x + region.width + 1) / 2, blurWidth)
+        let blurBottom = min((region.y + region.height + 1) / 2, blurHeight)
+        let hasValidBlur = radius.isFinite && radius > 0 &&
+            blurRight > blurLeft && blurBottom > blurTop
+
+        if hasValidBlur {
+            let blurRegion = MTLScissorRect(
+                x: blurLeft, y: blurTop,
+                width: blurRight - blurLeft,
+                height: blurBottom - blurTop)
+            let sigmaX = min(max(radius * scaleX * 0.5, 0.5), 32)
+            let sigmaY = min(max(radius * scaleY * 0.5, 0.5), 32)
+            let verticalPad = Int(ceil(sigmaY * 2))
+            let horizontalRegion = MTLScissorRect(
+                x: blurRegion.x,
+                y: max(blurRegion.y - verticalPad, 0),
+                width: blurRegion.width,
+                height: min(blurHeight, blurRegion.y + blurRegion.height + verticalPad) -
+                        max(blurRegion.y - verticalPad, 0))
+            guard encodeBlur(commandBuffer: commandBuffer, source: scene,
+                             destination: blurScratch,
+                             passWidth: blurWidth, passHeight: blurHeight,
+                             sigma: sigmaX, horizontal: true,
+                             scissorRect: horizontalRegion),
+                  encodeBlur(commandBuffer: commandBuffer, source: blurScratch,
+                             destination: blurred,
+                             passWidth: blurWidth, passHeight: blurHeight,
+                             sigma: sigmaY, horizontal: false,
+                             scissorRect: blurRegion) else {
+                return nil
+            }
         }
-        encoder.setRenderPipelineState(copyPipeline)
-        encoder.setFragmentTexture(source, index: 0)
-        encoder.setFragmentSamplerState(sampler, index: 0)
+
+        let loadPass = MTLRenderPassDescriptor()
+        loadPass.colorAttachments[0].texture = renderTarget
+        loadPass.colorAttachments[0].loadAction = .load
+        loadPass.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: loadPass) else {
+            return nil
+        }
         encoder.setViewport(MTLViewport(originX: 0, originY: 0,
                                         width: Double(targetWidth),
                                         height: Double(targetHeight),
                                         znear: 0, zfar: 1))
-        encoder.setScissorRect(region)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
-        return true
-    }
-
-    private func applyBlur(commandBuffer: MTLCommandBuffer,
-                           region: MTLScissorRect, radius: Float,
-                           scaleX: Float, scaleY: Float) -> Bool {
-        guard radius.isFinite, radius > 0,
-              let scene, let blurScratch, let blurred else { return true }
-        let sigmaX = min(max(radius * scaleX, 0.5), 64)
-        let sigmaY = min(max(radius * scaleY, 0.5), 64)
-        let verticalPad = Int(ceil(sigmaY * 2))
-        let horizontalRegion = MTLScissorRect(
-            x: region.x,
-            y: max(region.y - verticalPad, 0),
-            width: region.width,
-            height: min(targetHeight, region.y + region.height + verticalPad) -
-                    max(region.y - verticalPad, 0))
-        return encodeBlur(commandBuffer: commandBuffer, source: scene,
-                          destination: blurScratch, sigma: sigmaX,
-                          horizontal: true, scissorRect: horizontalRegion) &&
-               encodeBlur(commandBuffer: commandBuffer, source: blurScratch,
-                          destination: blurred, sigma: sigmaY,
-                          horizontal: false, scissorRect: region) &&
-               encodeBackdrop(commandBuffer: commandBuffer, source: blurred,
-                              destination: scene, region: region)
+        if hasValidBlur {
+            encoder.setRenderPipelineState(copyPipeline)
+            encoder.setFragmentTexture(blurred, index: 0)
+            encoder.setFragmentSamplerState(sampler, index: 0)
+            encoder.setScissorRect(region)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0,
+                                                 width: targetWidth,
+                                                 height: targetHeight))
+        }
+        return encoder
     }
 
     func render(rectangleVertices: UnsafeRawPointer?,
@@ -609,27 +641,21 @@ private final class LyraMetalRenderer {
             let effectOffset = rectangleIndex * 6
             let blurEnabled = effects[effectOffset] > 0.5 && inAppBlurEnabled
             if blurEnabled,
+               effects[effectOffset + 1].isFinite, effects[effectOffset + 1] > 0,
                let region = scissor(effects[effectOffset + 2], effects[effectOffset + 3],
                                     effects[effectOffset + 4], effects[effectOffset + 5],
                                     scaleX: scaleX, scaleY: scaleY) {
                 encoder?.endEncoding()
                 encoder = nil
                 rectanglePipelineBound = false
-                guard applyBlur(commandBuffer: commandBuffer, region: region,
-                                radius: effects[effectOffset + 1],
-                                scaleX: scaleX, scaleY: scaleY) else { return false }
-                let loadPass = MTLRenderPassDescriptor()
-                loadPass.colorAttachments[0].texture = renderTarget
-                loadPass.colorAttachments[0].loadAction = .load
-                loadPass.colorAttachments[0].storeAction = .store
-                guard let nextEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: loadPass) else {
+                guard let nextEncoder = applyBlur(commandBuffer: commandBuffer,
+                                                  region: region,
+                                                  radius: effects[effectOffset + 1],
+                                                  scaleX: scaleX, scaleY: scaleY,
+                                                  renderTarget: renderTarget) else {
                     return false
                 }
                 encoder = nextEncoder
-                encoder?.setViewport(MTLViewport(originX: 0, originY: 0,
-                                                 width: Double(targetWidth),
-                                                 height: Double(targetHeight),
-                                                 znear: 0, zfar: 1))
             }
 
             let runStart = rectangleIndex
@@ -681,27 +707,21 @@ private final class LyraMetalRenderer {
                 }
                 let blurEnabled = draw.blurEnabled > 0.5 && inAppBlurEnabled
                 if blurEnabled,
+                   draw.blurRadius.isFinite, draw.blurRadius > 0,
                    let region = scissor(draw.x, draw.y,
                                         draw.width, draw.height,
                                         scaleX: scaleX, scaleY: scaleY) {
                     encoder?.endEncoding()
                     encoder = nil
                     textPipelineBound = false
-                    guard applyBlur(commandBuffer: commandBuffer, region: region,
-                                    radius: draw.blurRadius,
-                                    scaleX: scaleX, scaleY: scaleY) else { return false }
-                    let loadPass = MTLRenderPassDescriptor()
-                    loadPass.colorAttachments[0].texture = renderTarget
-                    loadPass.colorAttachments[0].loadAction = .load
-                    loadPass.colorAttachments[0].storeAction = .store
-                    guard let nextEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: loadPass) else {
+                    guard let nextEncoder = applyBlur(commandBuffer: commandBuffer,
+                                                      region: region,
+                                                      radius: draw.blurRadius,
+                                                      scaleX: scaleX, scaleY: scaleY,
+                                                      renderTarget: renderTarget) else {
                         return false
                     }
                     encoder = nextEncoder
-                    encoder?.setViewport(MTLViewport(originX: 0, originY: 0,
-                                                     width: Double(targetWidth),
-                                                     height: Double(targetHeight),
-                                                     znear: 0, zfar: 1))
                 }
 
                 drawIndex += 1
@@ -746,9 +766,8 @@ private final class LyraMetalRenderer {
         if frameUsesBlur, let scene {
             let drawablePass = MTLRenderPassDescriptor()
             drawablePass.colorAttachments[0].texture = drawable.texture
-            drawablePass.colorAttachments[0].loadAction = .clear
+            drawablePass.colorAttachments[0].loadAction = .dontCare
             drawablePass.colorAttachments[0].storeAction = .store
-            drawablePass.colorAttachments[0].clearColor = drawableClearColor
             guard let drawableEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: drawablePass) else {
                 return false
             }
